@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI YTP Generator</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>AI YouTube Poop Generator</h1>
+            <p>Enter a theme or a silly idea, and the AI will generate a short, chaotic video for you. It's like a classic "YTP," but made by a robot.</p>
+        </header>
+
+        <main>
+            <div id="controls">
+                <textarea id="prompt-input" placeholder="e.g., 'A cooking show where the chef is a confused cat' or 'Mario and Sonic argue about philosophy'"></textarea>
+                <button id="generate-btn">Generate YTP</button>
+            </div>
+
+            <div id="loading-indicator" style="display: none;">
+                <div class="spinner"></div>
+                <p id="loading-status">Warming up the AI... this might take a minute.</p>
+            </div>
+
+            <div id="player-container" class="hidden">
+                <div id="stage"></div>
+            </div>
+            <div id="error-message" class="hidden"></div>
+        </main>
+    </div>
+
+    <script src="script.js"></script>
+<script defer src="https://static.cloudflareinsights.com/beacon.min.js/v8c78df7c7c0f484497ecbca7046644da1771523124516" integrity="sha512-8DS7rgIrAmghBFwoOTujcf6D9rXvH8xm8JQ1Ja01h9QX8EzXldiszufYa4IFfKdLUKTTrnSFXLDkUEOTrZQ8Qg==" data-cf-beacon='{"version":"2024.11.0","token":"4c6229722a6346bc8eb5cb0e5eae5d41","server_timing":{"name":{"cfCacheStatus":true,"cfEdge":true,"cfExtPri":true,"cfL4":true,"cfOrigin":true,"cfSpeedBrain":true},"location_startswith":null}}' crossorigin="anonymous"></script>
+</body>
+</html>
+
