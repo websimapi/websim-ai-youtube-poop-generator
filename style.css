@@ -142,6 +142,79 @@ main {
     cursor: not-allowed;
 }
 
+#upload-section {
+    margin-bottom: 2em;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    padding: 1em;
+    background-color: #fdfdfd;
+}
+
+#upload-section h3 {
+    margin: 0 0 0.5em 0;
+    font-size: 1.2rem;
+    color: var(--text-color);
+}
+
+#upload-section p {
+    margin: 0 0 1em 0;
+    color: #666;
+    font-size: 0.9rem;
+}
+
+#asset-upload-input {
+    width: 100%;
+    padding: 10px;
+    border: 1px dashed var(--border-color);
+    border-radius: 6px;
+    margin-bottom: 1em;
+    box-sizing: border-box;
+}
+
+#uploaded-assets-preview {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 1em;
+}
+
+.asset-preview-card {
+    border: 1px solid #e8e8e8;
+    border-radius: 8px;
+    padding: 0.5em;
+    font-size: 0.8rem;
+    word-break: break-all;
+    background: white;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    min-height: 50px;
+}
+
+.asset-preview-card.uploading {
+    opacity: 0.6;
+}
+
+.asset-preview-card p {
+    margin: 0;
+    color: #333;
+}
+
+.asset-preview-card .status {
+    font-weight: bold;
+    font-size: 0.9rem;
+    margin-top: 4px;
+}
+
+.asset-preview-card .status.success {
+    color: green;
+}
+
+.asset-preview-card .status.error {
+    color: var(--error-color);
+}
+
 #advanced-options {
     margin-bottom: 2em;
     border: 1px solid var(--border-color);
@@ -328,6 +401,12 @@ main {
     position: absolute;
     transform: translate(-50%, -50%); /* Center the asset on its coordinates */
     transition: all 0.5s ease-in-out;
+}
+
+.scene-asset video, .scene-asset ruffle-player {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
 }
 
 .hidden {

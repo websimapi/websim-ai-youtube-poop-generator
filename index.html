@@ -6,6 +6,7 @@
     <title>AI YTP Generator</title>
     <link rel="stylesheet" href="style.css">
     <script src="/websim/websim-socket.js"></script>
+    <script src="https://unpkg.com/@ruffle-rs/ruffle"></script>
 </head>
 <body>
     <div class="container">
@@ -25,6 +26,13 @@
                     <div id="controls">
                         <textarea id="prompt-input" placeholder="e.g., 'A cooking show where the chef is a confused cat' or 'Mario and Sonic argue about philosophy'"></textarea>
                         <button id="generate-btn">Generate YTP</button>
+                    </div>
+
+                    <div id="upload-section">
+                        <h3>Upload Your Own Assets (Optional)</h3>
+                        <p>Upload images, MP3s, MP4s, or SWF files for the AI to use.</p>
+                        <input type="file" id="asset-upload-input" multiple accept="image/*,audio/mp3,video/mp4,.swf">
+                        <div id="uploaded-assets-preview"></div>
                     </div>
         
                     <div id="advanced-options">
