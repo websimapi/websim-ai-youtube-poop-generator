@@ -49,6 +49,21 @@ const AVAILABLE_VOICES = [
 ];
 
 
+const EFFECT_PRESETS = {
+    // CSS Filter based effects
+    "invert": "invert(1)",
+    "hue-shift": "hue-rotate(90deg)",
+    "blur-light": "blur(4px)",
+    "blur-heavy": "blur(10px)",
+    "saturate": "saturate(3)",
+    // Class-based effects (require CSS)
+    "glitch": "glitch-effect",
+    "color-overlay-red": "rgba(255, 0, 0, 0.4)",
+    "color-overlay-blue": "rgba(0, 0, 255, 0.4)",
+    "color-overlay-green": "rgba(0, 255, 0, 0.4)",
+};
+
+
 const YTP_SCRIPT_SCHEMA = {
   type: "object",
   properties: {
@@ -61,6 +76,14 @@ const YTP_SCRIPT_SCHEMA = {
           background_prompt: {
             type: "string",
             description: "A DALL-E prompt for the background image of the scene. Should be surreal, glitchy, or funny.",
+          },
+          background_effects: {
+              type: "array",
+              description: "A list of visual effects to apply to the background. For example: ['invert', 'glitch', 'blur-heavy']",
+              items: {
+                  type: "string",
+                  enum: Object.keys(EFFECT_PRESETS)
+              }
           },
           elements: {
             type: "array",
@@ -94,6 +117,14 @@ const YTP_SCRIPT_SCHEMA = {
                   enum: ["none", "shake", "zoom-in", "slide-in-left", "bounce"],
                   description: "A simple animation to apply to the element. 'bounce' makes the element move and bounce off the edges of the video player.",
                 },
+                effects: {
+                    type: "array",
+                    description: "A list of visual effects to apply to this element. For example: ['invert', 'blur-light']",
+                    items: {
+                        type: "string",
+                        enum: ["invert", "hue-shift", "blur-light", "saturate"] // Limited set for elements
+                    }
+                }
               },
               required: ["asset_prompt", "character_name", "dialogue", "position", "size", "animation"],
             },
@@ -193,7 +224,7 @@ function hideError() {
 }
 
 async function generateScript(userPrompt, characterPrompt) {
-    const systemMessage = `You are a chaotic and surreal YouTube Poop (YTP) script generator. Your goal is to create a short, funny, and nonsensical script based on the user's prompt. A YTP often involves rapid cuts, repeated sounds, glitches, and unexpected juxtapositions. Generate a script with 3 to 5 scenes. Each scene should have 1 to 3 elements. Keep dialogue very short and strange. The 'bounce' animation is good for elements that should move around the screen chaotically. ${characterPrompt} Respond directly with JSON following this schema, and no other text: ${JSON.stringify(YTP_SCRIPT_SCHEMA)}`;
+    const systemMessage = `You are a chaotic and surreal YouTube Poop (YTP) script generator. Your goal is to create a short, funny, and nonsensical script based on the user's prompt. A YTP often involves rapid cuts, repeated sounds, glitches, and unexpected juxtapositions. Generate a script with 3 to 5 scenes. Each scene should have 1 to 3 elements. Keep dialogue very short and strange. The 'bounce' animation is good for elements that should move around the screen chaotically. Feel free to use the new 'background_effects' and 'effects' properties to make the video more chaotic and visually jarring. ${characterPrompt} Respond directly with JSON following this schema, and no other text: ${JSON.stringify(YTP_SCRIPT_SCHEMA)}`;
 
     const completion = await websim.chat.completions.create({
         messages: [{
@@ -244,6 +275,10 @@ async function generateAssets(script, characterInfo) {
 
 async function playYTP(script) {
     stage.innerHTML = ''; // Clear previous YTP
+    // Re-add the effects overlay after clearing
+    const effectsOverlay = document.createElement('div');
+    effectsOverlay.id = 'background-effects-overlay';
+    stage.appendChild(effectsOverlay);
 
     // Make sure player is visible
     playerContainer.classList.remove('hidden');
@@ -255,6 +290,10 @@ async function playYTP(script) {
     for (const scene of script.scenes) {
         // Set background
         stage.style.backgroundImage = `url(${scene.background_url})`;
+        
+        // Handle background effects
+        const overlay = document.getElementById('background-effects-overlay');
+        applyEffects(stage, overlay, scene.background_effects);
 
         const sceneElements = [];
         const bouncingElements = [];
@@ -268,6 +307,9 @@ async function playYTP(script) {
             img.style.top = `${element.position.y}%`;
             img.style.width = `${element.size || 25}%`; // Default size if not provided
             
+            // Apply element-specific effects (filters only for now)
+            applyEffects(img, null, element.effects);
+
             if (element.animation && element.animation !== 'none') {
                  if (element.animation === 'bounce') {
                     // Prepare for JS-based animation
@@ -356,10 +398,16 @@ async function playYTP(script) {
 
         // Clear stage for next scene
         sceneElements.forEach(el => el.remove());
+        // Clear background effects for the next scene
+        applyEffects(stage, overlay, []);
     }
     
     // Final scene clear
     stage.innerHTML = '';
+    // Re-add overlay for next playback
+    const finalOverlay = document.createElement('div');
+    finalOverlay.id = 'background-effects-overlay';
+    stage.appendChild(finalOverlay);
     stage.style.backgroundImage = 'none';
     setLoading(true, 'YTP Finished!');
     await new Promise(resolve => setTimeout(resolve, 2000));
@@ -384,6 +432,45 @@ function playAudioAndWait(url) {
         audio.onerror = () => resolve(); 
         audio.play().catch(() => resolve()); // Also resolve if play() is interrupted or fails
     });
+}
+
+/**
+ * Applies a list of effect presets to a target element.
+ * @param {HTMLElement} targetEl The element to apply effects to (e.g., stage, or an img).
+ * @param {HTMLElement | null} overlayEl The overlay element for color/glitch effects.
+ * @param {string[] | undefined} effects The array of effect names from the script.
+ */
+function applyEffects(targetEl, overlayEl, effects) {
+    if (!effects || effects.length === 0) {
+        targetEl.style.filter = 'none';
+        if (overlayEl) {
+            overlayEl.style.backgroundColor = 'transparent';
+            overlayEl.classList.remove('glitch-effect');
+        }
+        return;
+    }
+
+    const filters = [];
+    if (overlayEl) {
+        overlayEl.style.backgroundColor = 'transparent'; // Reset
+        overlayEl.classList.remove('glitch-effect');
+    }
+
+    effects.forEach(effectName => {
+        const effectValue = EFFECT_PRESETS[effectName];
+        if (!effectValue) return;
+
+        if (effectName.startsWith('color-overlay')) {
+            if (overlayEl) overlayEl.style.backgroundColor = effectValue;
+        } else if (effectName === 'glitch') {
+            if (overlayEl) overlayEl.classList.add(effectValue);
+        } else {
+            // It's a CSS filter
+            filters.push(effectValue);
+        }
+    });
+
+    targetEl.style.filter = filters.length > 0 ? filters.join(' ') : 'none';
 }
 
 
