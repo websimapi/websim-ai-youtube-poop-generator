@@ -118,8 +118,6 @@ generateBtn.addEventListener('click', async () => {
     setLoading(true, '1. Creating a bizarre script...');
     hideError();
     playerContainer.classList.add('hidden');
-    // Move player section into view
-    generatorView.insertAdjacentElement('afterend', playerSection);
     
     try {
         // --- Step 1: Generate Script ---
@@ -178,10 +176,10 @@ function switchView(viewName) {
 function setLoading(isLoading, statusText = '') {
     generateBtn.disabled = isLoading;
     if (isLoading) {
-        loadingIndicator.style.display = 'block';
+        loadingIndicator.classList.remove('hidden');
         loadingStatus.textContent = statusText;
     } else {
-        loadingIndicator.style.display = 'none';
+        loadingIndicator.classList.add('hidden');
     }
 }
 
@@ -354,8 +352,6 @@ function renderGallery(ytps) {
         replayButton.textContent = 'Replay';
         replayButton.className = 'replay-btn';
         replayButton.onclick = async () => {
-            // Move player to be under the gallery item and play
-            card.insertAdjacentElement('afterend', playerSection);
             await playYTP(ytp.script);
         };
         
