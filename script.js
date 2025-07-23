@@ -154,9 +154,10 @@ generateBtn.addEventListener('click', async () => {
         // --- Step 1: Generate Script ---
         const characterInfo = getCharacterInfo();
         const characterPrompt = `The video must feature the following characters: ${JSON.stringify(characterInfo)}. When assigning dialogue, you MUST use the "character_name" property to specify which character is speaking.`;
+        const allowEffects = document.getElementById('allow-effects-toggle').checked;
 
         // --- Step 1: Generate Script ---
-        const script = await generateScript(userPrompt, characterPrompt);
+        const script = await generateScript(userPrompt, characterPrompt, allowEffects);
 
         // --- Step 2: Generate Assets ---
         setLoading(true, '2. Generating images and audio...');
@@ -223,8 +224,13 @@ function hideError() {
     errorMessage.classList.add('hidden');
 }
 
-async function generateScript(userPrompt, characterPrompt) {
-    const systemMessage = `You are a chaotic and surreal YouTube Poop (YTP) script generator. Your goal is to create a short, funny, and nonsensical script based on the user's prompt. A YTP often involves rapid cuts, repeated sounds, glitches, and unexpected juxtapositions. Generate a script with 3 to 5 scenes. Each scene should have 1 to 3 elements. Keep dialogue very short and strange. The 'bounce' animation is good for elements that should move around the screen chaotically. Feel free to use the new 'background_effects' and 'effects' properties to make the video more chaotic and visually jarring. ${characterPrompt} Respond directly with JSON following this schema, and no other text: ${JSON.stringify(YTP_SCRIPT_SCHEMA)}`;
+async function generateScript(userPrompt, characterPrompt, allowEffects) {
+    let effectsInstruction = `Feel free to use the 'background_effects' and 'effects' properties to make the video more chaotic and visually jarring.`;
+    if (!allowEffects) {
+        effectsInstruction = `You are NOT allowed to use visual effects. The 'background_effects' and 'effects' properties MUST be empty arrays [].`;
+    }
+
+    const systemMessage = `You are a chaotic and surreal YouTube Poop (YTP) script generator. Your goal is to create a short, funny, and nonsensical script based on the user's prompt. A YTP often involves rapid cuts, repeated sounds, glitches, and unexpected juxtapositions. Generate a script with 3 to 5 scenes. Each scene should have 1 to 3 elements. Keep dialogue very short and strange. The 'bounce' animation is good for elements that should move around the screen chaotically. ${effectsInstruction} ${characterPrompt} Respond directly with JSON following this schema, and no other text: ${JSON.stringify(YTP_SCRIPT_SCHEMA)}`;
 
     const completion = await websim.chat.completions.create({
         messages: [{
