@@ -17,13 +17,13 @@ body {
     padding: 20px;
     display: flex;
     justify-content: center;
-    align-items: center;
+    align-items: flex-start; /* Align to top for better viewing on large screens */
     min-height: 100vh;
 }
 
 .container {
     width: 100%;
-    max-width: 800px;
+    max-width: 1200px; /* Increased from 800px */
     background: white;
     padding: 2em;
     border-radius: 12px;
@@ -57,12 +57,12 @@ header p {
 }
 
 .left-panel {
-    flex: 3;
+    flex: 2; /* Changed from 3 */
     min-width: 0;
 }
 
 .right-panel {
-    flex: 2;
+    flex: 3; /* Changed from 2 */
     min-width: 0;
     position: sticky;
     top: 20px;
