@@ -252,15 +252,13 @@ async function playYTP(script) {
     hideError();
     setLoading(true, 'Playing YTP...');
 
-
     for (const scene of script.scenes) {
         // Set background
         stage.style.backgroundImage = `url(${scene.background_url})`;
 
         const sceneElements = [];
-        const audioPromises = [];
 
-        // Add elements and prepare audio
+        // Add all visual elements to the stage first
         for (const element of scene.elements) {
             const img = document.createElement('img');
             img.src = element.asset_url;
@@ -269,30 +267,24 @@ async function playYTP(script) {
             img.style.top = `${element.position.y}%`;
             img.style.width = `${element.size || 25}%`; // Default size if not provided
             
-            // Apply animation class
             if (element.animation && element.animation !== 'none') {
                 img.classList.add(element.animation);
             }
             
             stage.appendChild(img);
             sceneElements.push(img);
-
-            if (element.audio_url) {
-                const audio = new Audio(element.audio_url);
-                // Wrap in a promise that resolves on end, but doesn't reject on error
-                const playPromise = new Promise(resolve => {
-                    audio.play().then(resolve).catch(() => resolve());
-                });
-                audioPromises.push(playPromise);
-            }
         }
-        
-        // Wait for all audio in the scene to start playing
-        await Promise.all(audioPromises);
 
-        // A crude way to time scenes: wait for a fixed duration.
-        // A more advanced version could wait for audio to finish.
-        await new Promise(resolve => setTimeout(resolve, 3000)); // 3 second scenes
+        // Now, play audio for each element sequentially
+        const elementsWithAudio = scene.elements.filter(el => el.audio_url);
+        if (elementsWithAudio.length > 0) {
+            for (const element of elementsWithAudio) {
+                 await playAudioAndWait(element.audio_url);
+            }
+        } else {
+            // If there's no audio in the scene, just wait for a fixed duration
+            await new Promise(resolve => setTimeout(resolve, 3000));
+        }
 
         // Clear stage for next scene
         sceneElements.forEach(el => el.remove());
@@ -305,6 +297,25 @@ async function playYTP(script) {
     await new Promise(resolve => setTimeout(resolve, 2000));
     setLoading(false);
     playerContainer.classList.add('hidden');
+}
+
+/**
+ * Plays an audio file and returns a promise that resolves when the audio has finished playing.
+ * @param {string} url The URL of the audio file to play.
+ * @returns {Promise<void>}
+ */
+function playAudioAndWait(url) {
+    return new Promise((resolve) => {
+        if (!url) {
+            resolve();
+            return;
+        }
+        const audio = new Audio(url);
+        audio.onended = () => resolve();
+        // Resolve on error to prevent the entire YTP from getting stuck
+        audio.onerror = () => resolve(); 
+        audio.play().catch(() => resolve()); // Also resolve if play() is interrupted or fails
+    });
 }
 
 
