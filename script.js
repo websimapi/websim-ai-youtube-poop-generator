@@ -91,8 +91,8 @@ const YTP_SCRIPT_SCHEMA = {
                 size: { type: "number", description: "The width of the asset as a percentage of the stage width (e.g. 30 for 30%)."},
                 animation: {
                   type: "string",
-                  enum: ["none", "shake", "zoom-in", "slide-in-left"],
-                  description: "A simple animation to apply to the element.",
+                  enum: ["none", "shake", "zoom-in", "slide-in-left", "bounce"],
+                  description: "A simple animation to apply to the element. 'bounce' makes the element move and bounce off the edges of the video player.",
                 },
               },
               required: ["asset_prompt", "character_name", "dialogue", "position", "size", "animation"],
@@ -193,7 +193,7 @@ function hideError() {
 }
 
 async function generateScript(userPrompt, characterPrompt) {
-    const systemMessage = `You are a chaotic and surreal YouTube Poop (YTP) script generator. Your goal is to create a short, funny, and nonsensical script based on the user's prompt. A YTP often involves rapid cuts, repeated sounds, glitches, and unexpected juxtapositions. Generate a script with 3 to 5 scenes. Each scene should have 1 to 3 elements. Keep dialogue very short and strange. ${characterPrompt} Respond directly with JSON following this schema, and no other text: ${JSON.stringify(YTP_SCRIPT_SCHEMA)}`;
+    const systemMessage = `You are a chaotic and surreal YouTube Poop (YTP) script generator. Your goal is to create a short, funny, and nonsensical script based on the user's prompt. A YTP often involves rapid cuts, repeated sounds, glitches, and unexpected juxtapositions. Generate a script with 3 to 5 scenes. Each scene should have 1 to 3 elements. Keep dialogue very short and strange. The 'bounce' animation is good for elements that should move around the screen chaotically. ${characterPrompt} Respond directly with JSON following this schema, and no other text: ${JSON.stringify(YTP_SCRIPT_SCHEMA)}`;
 
     const completion = await websim.chat.completions.create({
         messages: [{
@@ -249,12 +249,15 @@ async function playYTP(script) {
     playerContainer.classList.remove('hidden');
     hideError();
     setLoading(true, 'Playing YTP...');
+    
+    let animationFrameId = null; // To control the animation loop
 
     for (const scene of script.scenes) {
         // Set background
         stage.style.backgroundImage = `url(${scene.background_url})`;
 
         const sceneElements = [];
+        const bouncingElements = [];
 
         // Add all visual elements to the stage first
         for (const element of scene.elements) {
@@ -266,11 +269,72 @@ async function playYTP(script) {
             img.style.width = `${element.size || 25}%`; // Default size if not provided
             
             if (element.animation && element.animation !== 'none') {
-                img.classList.add(element.animation);
+                 if (element.animation === 'bounce') {
+                    // Prepare for JS-based animation
+                    bouncingElements.push({
+                        el: img,
+                        x: element.position.x,
+                        y: element.position.y,
+                        // Assign a random initial velocity
+                        vx: (Math.random() - 0.5) * 0.4, // Velocity in % per frame
+                        vy: (Math.random() - 0.5) * 0.4
+                    });
+                } else {
+                    // Use existing CSS animation
+                    img.classList.add(element.animation);
+                }
             }
             
             stage.appendChild(img);
             sceneElements.push(img);
+        }
+
+        // Start animation loop for bouncing elements
+        if (bouncingElements.length > 0) {
+            let lastTime = 0;
+            const animateBounce = (timestamp) => {
+                if (!lastTime) lastTime = timestamp;
+                const deltaTime = timestamp - lastTime;
+                lastTime = timestamp;
+
+                // Move each bouncing element
+                bouncingElements.forEach(item => {
+                    const rect = item.el.getBoundingClientRect();
+                    const parentRect = stage.getBoundingClientRect();
+                    
+                    // Update position
+                    item.x += item.vx * (deltaTime / 16); // Normalize velocity to ~60fps
+                    item.y += item.vy * (deltaTime / 16);
+
+                    // Bounce off walls
+                    // rect width/height in % of parent
+                    const elWidthPercent = (rect.width / parentRect.width) * 100;
+                    const elHeightPercent = (rect.height / parentRect.height) * 100;
+                    
+                    if (item.x - elWidthPercent / 2 < 0) {
+                        item.x = elWidthPercent / 2;
+                        item.vx *= -1;
+                    }
+                    if (item.x + elWidthPercent / 2 > 100) {
+                        item.x = 100 - elWidthPercent / 2;
+                        item.vx *= -1;
+                    }
+                    if (item.y - elHeightPercent / 2 < 0) {
+                        item.y = elHeightPercent / 2;
+                        item.vy *= -1;
+                    }
+                    if (item.y + elHeightPercent / 2 > 100) {
+                        item.y = 100 - elHeightPercent / 2;
+                        item.vy *= -1;
+                    }
+
+                    item.el.style.left = `${item.x}%`;
+                    item.el.style.top = `${item.y}%`;
+                });
+                
+                animationFrameId = requestAnimationFrame(animateBounce);
+            };
+            animationFrameId = requestAnimationFrame(animateBounce);
         }
 
         // Now, play audio for each element sequentially
@@ -282,6 +346,12 @@ async function playYTP(script) {
         } else {
             // If there's no audio in the scene, just wait for a fixed duration
             await new Promise(resolve => setTimeout(resolve, 3000));
+        }
+
+        // Stop the animation loop for the next scene
+        if (animationFrameId) {
+            cancelAnimationFrame(animationFrameId);
+            animationFrameId = null;
         }
 
         // Clear stage for next scene

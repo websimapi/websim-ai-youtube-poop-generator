@@ -389,6 +389,8 @@ main {
 
 .shake {
     animation: shake 0.82s cubic-bezier(.36,.07,.19,.97) both;
+    /* Ensure transform-origin is set for shake to work with translate(-50%, -50%) */
+    transform-origin: center;
 }
 
 @keyframes zoom-in {
@@ -398,12 +400,15 @@ main {
 
 .zoom-in {
     animation: zoom-in 1s forwards;
+    transform-origin: center;
 }
 
 @keyframes slide-in-left {
-  from { left: -50%; }
+  from { transform: translateX(-150%) translateY(-50%); }
+  to { transform: translateX(-50%) translateY(-50%); }
 }
 
 .slide-in-left {
+    /* The element's initial 'left' property will be used, and the transform will slide it in */
     animation: slide-in-left 1s forwards;
 }
