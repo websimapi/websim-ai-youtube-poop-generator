@@ -6,6 +6,17 @@ const playerContainer = document.getElementById('player-container');
 const stage = document.getElementById('stage');
 const errorMessage = document.getElementById('error-message');
 
+// --- New elements for gallery and view switching ---
+const showGeneratorBtn = document.getElementById('show-generator-btn');
+const showGalleryBtn = document.getElementById('show-gallery-btn');
+const generatorView = document.getElementById('generator-view');
+const galleryView = document.getElementById('gallery-view');
+const galleryGrid = document.getElementById('gallery-grid');
+const playerSection = document.getElementById('player-section');
+
+// Websim Socket for database
+const room = new WebsimSocket();
+
 // Advanced Options UI
 const toggleOptionsBtn = document.getElementById('toggle-options-btn');
 const optionsPanel = document.getElementById('options-panel');
@@ -67,7 +78,7 @@ const YTP_SCRIPT_SCHEMA = {
                 },
                 dialogue: {
                   type: "string",
-                  description: "A short, nonsensical, or out-of-context line of dialogue for this element. Max 10 words.",
+                  description: "A short, nonsensical, or out-of-context line of dialogue for this element. Max 10 words. Can be an empty string.",
                 },
                 position: {
                   type: "object",
@@ -107,6 +118,8 @@ generateBtn.addEventListener('click', async () => {
     setLoading(true, '1. Creating a bizarre script...');
     hideError();
     playerContainer.classList.add('hidden');
+    // Move player section into view
+    generatorView.insertAdjacentElement('afterend', playerSection);
     
     try {
         // --- Step 1: Generate Script ---
@@ -120,7 +133,17 @@ generateBtn.addEventListener('click', async () => {
         setLoading(true, '2. Generating images and audio...');
         const populatedScript = await generateAssets(script, characterInfo);
 
-        // --- Step 3: Play YTP ---
+        // --- Step 4: Save to Database ---
+        setLoading(true, '3. Saving masterpiece to the archives...');
+        if (populatedScript.scenes && populatedScript.scenes.length > 0) {
+            await room.collection('ytp_v1').create({
+                prompt: userPrompt,
+                script: populatedScript,
+                thumbnail_url: populatedScript.scenes[0].background_url,
+            });
+        }
+
+        // --- Step 5: Play YTP ---
         setLoading(false);
         playerContainer.classList.remove('hidden');
         await playYTP(populatedScript);
@@ -131,6 +154,26 @@ generateBtn.addEventListener('click', async () => {
         setLoading(false);
     }
 });
+
+showGeneratorBtn.addEventListener('click', () => switchView('generator'));
+showGalleryBtn.addEventListener('click', () => switchView('gallery'));
+
+
+// --- Functions ---
+
+function switchView(viewName) {
+    if (viewName === 'generator') {
+        generatorView.classList.remove('hidden');
+        galleryView.classList.add('hidden');
+        showGeneratorBtn.classList.add('active');
+        showGalleryBtn.classList.remove('active');
+    } else {
+        generatorView.classList.add('hidden');
+        galleryView.classList.remove('hidden');
+        showGeneratorBtn.classList.remove('active');
+        showGalleryBtn.classList.add('active');
+    }
+}
 
 function setLoading(isLoading, statusText = '') {
     generateBtn.disabled = isLoading;
@@ -186,7 +229,7 @@ async function generateAssets(script, characterInfo) {
                     .then(result => element.asset_url = result.url)
             );
             // Generate TTS audio
-            if (element.dialogue && element.dialogue.trim() !== "") {
+            if (element.dialogue && element.dialogue.trim() !== "" && element.character_name !== 'none') {
                 const character = characterMap.get(element.character_name);
                 const voiceId = character ? character.voice : 'en-male'; // Default voice
                 assetPromises.push(
@@ -203,6 +246,12 @@ async function generateAssets(script, characterInfo) {
 
 async function playYTP(script) {
     stage.innerHTML = ''; // Clear previous YTP
+
+    // Make sure player is visible
+    playerContainer.classList.remove('hidden');
+    hideError();
+    setLoading(true, 'Playing YTP...');
+
 
     for (const scene of script.scenes) {
         // Set background
@@ -230,12 +279,16 @@ async function playYTP(script) {
 
             if (element.audio_url) {
                 const audio = new Audio(element.audio_url);
-                audioPromises.push(audio.play());
+                // Wrap in a promise that resolves on end, but doesn't reject on error
+                const playPromise = new Promise(resolve => {
+                    audio.play().then(resolve).catch(() => resolve());
+                });
+                audioPromises.push(playPromise);
             }
         }
         
         // Wait for all audio in the scene to start playing
-        await Promise.all(audioPromises).catch(e => console.error("Audio play failed:", e));
+        await Promise.all(audioPromises);
 
         // A crude way to time scenes: wait for a fixed duration.
         // A more advanced version could wait for audio to finish.
@@ -248,10 +301,57 @@ async function playYTP(script) {
     // Final scene clear
     stage.innerHTML = '';
     stage.style.backgroundImage = 'none';
-    loadingStatus.textContent = 'YTP Finished!';
-    loadingIndicator.style.display = 'block';
+    setLoading(true, 'YTP Finished!');
     await new Promise(resolve => setTimeout(resolve, 2000));
-    loadingIndicator.style.display = 'none';
+    setLoading(false);
+    playerContainer.classList.add('hidden');
+}
+
+
+// --- Gallery Functions ---
+function renderGallery(ytps) {
+    galleryGrid.innerHTML = '';
+    if (!ytps || ytps.length === 0) {
+        galleryGrid.innerHTML = '<p>The gallery is empty. Generate a YTP to add one!</p>';
+        return;
+    }
+
+    // Newest first
+    const reversedYtps = [...ytps].reverse();
+
+    reversedYtps.forEach(ytp => {
+        const card = document.createElement('div');
+        card.className = 'gallery-card';
+        
+        const thumbnail = document.createElement('img');
+        thumbnail.src = ytp.thumbnail_url;
+        thumbnail.alt = `Thumbnail for: ${ytp.prompt}`;
+        thumbnail.className = 'gallery-thumbnail';
+
+        const info = document.createElement('div');
+        info.className = 'gallery-info';
+
+        const prompt = document.createElement('p');
+        prompt.className = 'gallery-prompt';
+        prompt.textContent = ytp.prompt;
+
+        const author = document.createElement('p');
+        author.className = 'gallery-author';
+        author.innerHTML = `<img src="https://images.websim.com/avatar/${ytp.username}" class="avatar"> by ${ytp.username}`;
+
+        const replayButton = document.createElement('button');
+        replayButton.textContent = 'Replay';
+        replayButton.className = 'replay-btn';
+        replayButton.onclick = async () => {
+            // Move player to be under the gallery item and play
+            card.insertAdjacentElement('afterend', playerSection);
+            await playYTP(ytp.script);
+        };
+        
+        info.append(prompt, author, replayButton);
+        card.append(thumbnail, info);
+        galleryGrid.appendChild(card);
+    });
 }
 
 
@@ -324,4 +424,7 @@ toggleOptionsBtn.addEventListener('click', () => {
 charCountInput.addEventListener('input', updateCharacterCards);
 
 // Initial setup
-document.addEventListener('DOMContentLoaded', updateCharacterCards);
+document.addEventListener('DOMContentLoaded', () => {
+    updateCharacterCards();
+    room.collection('ytp_v1').subscribe(renderGallery);
+});

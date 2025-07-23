@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>AI YTP Generator</title>
     <link rel="stylesheet" href="style.css">
+    <script src="/websim/websim-socket.js"></script>
 </head>
 <body>
     <div class="container">
@@ -13,7 +14,12 @@
             <p>Enter a theme or a silly idea, and the AI will generate a short, chaotic video for you. It's like a classic "YTP," but made by a robot.</p>
         </header>
 
-        <main>
+        <nav>
+            <button id="show-generator-btn" class="nav-btn active">Generator</button>
+            <button id="show-gallery-btn" class="nav-btn">Gallery</button>
+        </nav>
+
+        <main id="generator-view">
             <div id="controls">
                 <textarea id="prompt-input" placeholder="e.g., 'A cooking show where the chef is a confused cat' or 'Mario and Sonic argue about philosophy'"></textarea>
                 <button id="generate-btn">Generate YTP</button>
@@ -42,6 +48,26 @@
             </div>
             <div id="error-message" class="hidden"></div>
         </main>
+
+        <main id="gallery-view" class="hidden">
+            <h2>YTP Gallery</h2>
+            <p class="gallery-description">A collection of previously generated YTPs. Click any to replay!</p>
+            <div id="gallery-grid">
+                <!-- Gallery items will be injected here -->
+            </div>
+        </main>
+        
+        <div id="player-section">
+            <div id="loading-indicator" style="display: none;">
+                <div class="spinner"></div>
+                <p id="loading-status">Warming up the AI... this might take a minute.</p>
+            </div>
+
+            <div id="player-container" class="hidden">
+                <div id="stage"></div>
+            </div>
+            <div id="error-message" class="hidden"></div>
+        </div>
     </div>
 
     <script src="script.js"></script>
