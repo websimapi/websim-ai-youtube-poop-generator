@@ -95,6 +95,85 @@ header p {
     cursor: not-allowed;
 }
 
+#advanced-options {
+    margin-bottom: 2em;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    padding: 1em;
+    background-color: #fdfdfd;
+}
+
+#advanced-options h3 {
+    margin: 0;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 1.2rem;
+    color: var(--text-color);
+}
+
+#toggle-options-btn {
+    background: none;
+    border: none;
+    color: var(--primary-color);
+    cursor: pointer;
+    font-size: 1rem;
+    font-family: 'Roboto', sans-serif;
+    font-weight: 700;
+}
+
+#options-panel {
+    margin-top: 1em;
+    display: flex;
+    flex-direction: column;
+    gap: 1.5em;
+    transition: all 0.3s ease-in-out;
+}
+
+.option-group {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5em;
+}
+
+.option-group label {
+    font-weight: 700;
+    color: #555;
+}
+
+.option-group input, .option-group select {
+    padding: 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border-color);
+    font-size: 1rem;
+    font-family: 'Roboto', sans-serif;
+    box-sizing: border-box;
+    width: 100%;
+}
+
+#character-settings {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    gap: 1em;
+}
+
+.character-card {
+    border: 1px solid #e8e8e8;
+    padding: 1em;
+    border-radius: 8px;
+    background-color: white;
+    display: flex;
+    flex-direction: column;
+    gap: 0.8em;
+}
+
+.character-card h4 {
+    margin: 0 0 0.5em 0;
+    font-size: 1.1rem;
+    color: var(--primary-color);
+    border-bottom: 1px solid #eee;
+    padding-bottom: 0.5em;
+}
 
 #loading-indicator {
     text-align: center;
@@ -149,7 +228,6 @@ header p {
     transition: all 0.5s ease-in-out;
 }
 
-
 .hidden {
     display: none !important;
 }
@@ -191,4 +269,3 @@ header p {
 .slide-in-left {
     animation: slide-in-left 1s forwards;
 }
-

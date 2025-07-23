@@ -6,6 +6,38 @@ const playerContainer = document.getElementById('player-container');
 const stage = document.getElementById('stage');
 const errorMessage = document.getElementById('error-message');
 
+// Advanced Options UI
+const toggleOptionsBtn = document.getElementById('toggle-options-btn');
+const optionsPanel = document.getElementById('options-panel');
+const charCountInput = document.getElementById('char-count-input');
+const characterSettings = document.getElementById('character-settings');
+
+const AVAILABLE_VOICES = [
+    { id: "pNInz6obpgDQGcFmaJgB", name: "Adam" }, { id: "Xb7hH8MSUJpSbSDYk0k2", name: "Alice" },
+    { id: "ErXwobaYiN019PkySvjV", name: "Antoni" }, { id: "VR6AewLTigWG4xSOukaG", name: "Arnold" },
+    { id: "nPczCjzI2devNBz1zQrb", name: "Brian" }, { id: "N2lVS1w4EtoT3dr4eOWO", name: "Callum" },
+    { id: "IKne3meq5aSn9XLyUdCD", name: "Charlie" }, { id: "XB0fDUnXU5powFXDhCwa", name: "Charlotte" },
+    { id: "iP95p4xoKVk53GoZ742B", name: "Chris" }, { id: "2EiwWnXFnvU5JabPnv8n", name: "Clyde" },
+    { id: "onwK4e9ZLuTAKqWW03F9", name: "Daniel" }, { id: "CYw3kZ02Hs0563khs1Fj", name: "Dave" },
+    { id: "AZnzlk1XvdvUeBnXmlld", name: "Domi" }, { id: "ThT5KcBeYPX3keUQqHPh", name: "Dorothy" },
+    { id: "29vD33N1CtxCmqQRPOHJ", name: "Drew" }, { id: "g5CIjZEefAph4nQFvHAz", name: "Ethan" },
+    { id: "D38z5RcWu1voky8WS1ja", name: "Fin" }, { id: "jsCqWAovK2LkecY7zXl4", name: "Freya" },
+    { id: "JBFqnCBsd6RMkjVDRZzb", name: "George" }, { id: "zcAOhNBS3c14rBihAFp1", name: "Giovanni" },
+    { id: "jBpfuIE2acCO8z3wKNLl", name: "Gigi" }, { id: "z9fAnlkpzviPz146aGWa", name: "Glinda" },
+    { id: "oWAxZDx7w5VEj9dCyTzz", name: "Grace" }, { id: "SOYHLrjzK2X1ezoPC6cr", name: "Harry" },
+    { id: "ZQe5CZNOzWyzPSCn5a3c", name: "James" }, { id: "bVMeCyTHy58xNoL34h3p", name: "Jeremy" },
+    { id: "t0jbNlBVZ17f02VDIeMI", name: "Jessie" }, { id: "Zlb1dXrM653N07WRdFW3", name: "Joseph" },
+    { id: "TxGEqnHWrfWFTfGW9XjX", name: "Josh" }, { id: "TX3LPaxmHKxFdv7VOQHJ", name: "Liam" },
+    { id: "pFZP5JQG7iQjIQuC4Bku", name: "Lily" }, { id: "XrExE9yKIg1WjnnlVkGX", name: "Matilda" },
+    { id: "flq6f7yk4E4fJM5XTYuZ", name: "Michael" }, { id: "zrHiDhphv9ZnVXBqCLjz", name: "Mimi" },
+    { id: "piTKgcLEGmPE4e6mEKli", name: "Nicole" }, { id: "ODq5zmih8GrVes37Dizd", name: "Patrick" },
+    { id: "5Q0t7uMcjvnagumLfvZi", name: "Paul" }, { id: "21m00Tcm4TlvDq8ikWAM", name: "Rachel" },
+    { id: "yoZ06aMxZJJ28mfd3POQ", name: "Sam" }, { id: "EXAVITQu4vr4xnSDxMaL", name: "Sarah" },
+    { id: "pMsXgVXv3BLzUgSXRplE", name: "Serena" }, { id: "GBv7mTt0atIp3Br8iCZE", name: "Thomas" },
+    { id: "knrPHWnBmmDHMoiMeP3l", name: "Santa Claus" }
+];
+
+
 const YTP_SCRIPT_SCHEMA = {
   type: "object",
   properties: {
@@ -29,6 +61,10 @@ const YTP_SCRIPT_SCHEMA = {
                   type: "string",
                   description: "A DALL-E prompt for a single, isolated visual element with a transparent background. e.g., 'a cartoon dog, pixel art style', 'a photorealistic banana'.",
                 },
+                character_name: {
+                   type: "string",
+                   description: "The name of the character speaking or being represented. Use one of the provided character names. If the element is not a character, use 'none'.",
+                },
                 dialogue: {
                   type: "string",
                   description: "A short, nonsensical, or out-of-context line of dialogue for this element. Max 10 words.",
@@ -48,7 +84,7 @@ const YTP_SCRIPT_SCHEMA = {
                   description: "A simple animation to apply to the element.",
                 },
               },
-              required: ["asset_prompt", "dialogue", "position", "size", "animation"],
+              required: ["asset_prompt", "character_name", "dialogue", "position", "size", "animation"],
             },
           },
         },
@@ -74,11 +110,15 @@ generateBtn.addEventListener('click', async () => {
     
     try {
         // --- Step 1: Generate Script ---
-        const script = await generateScript(userPrompt);
+        const characterInfo = getCharacterInfo();
+        const characterPrompt = `The video must feature the following characters: ${JSON.stringify(characterInfo)}. When assigning dialogue, you MUST use the "character_name" property to specify which character is speaking.`;
+
+        // --- Step 1: Generate Script ---
+        const script = await generateScript(userPrompt, characterPrompt);
 
         // --- Step 2: Generate Assets ---
         setLoading(true, '2. Generating images and audio...');
-        const populatedScript = await generateAssets(script);
+        const populatedScript = await generateAssets(script, characterInfo);
 
         // --- Step 3: Play YTP ---
         setLoading(false);
@@ -111,11 +151,13 @@ function hideError() {
     errorMessage.classList.add('hidden');
 }
 
-async function generateScript(userPrompt) {
+async function generateScript(userPrompt, characterPrompt) {
+    const systemMessage = `You are a chaotic and surreal YouTube Poop (YTP) script generator. Your goal is to create a short, funny, and nonsensical script based on the user's prompt. A YTP often involves rapid cuts, repeated sounds, glitches, and unexpected juxtapositions. Generate a script with 3 to 5 scenes. Each scene should have 1 to 3 elements. Keep dialogue very short and strange. ${characterPrompt} Respond directly with JSON following this schema, and no other text: ${JSON.stringify(YTP_SCRIPT_SCHEMA)}`;
+
     const completion = await websim.chat.completions.create({
         messages: [{
             role: "system",
-            content: `You are a chaotic and surreal YouTube Poop (YTP) script generator. Your goal is to create a short, funny, and nonsensical script based on the user's prompt. A YTP often involves rapid cuts, repeated sounds, glitches, and unexpected juxtapositions. Generate a script with 3 to 5 scenes. Each scene should have 1 to 3 elements. Keep dialogue very short and strange. Respond directly with JSON following this schema, and no other text: ${JSON.stringify(YTP_SCRIPT_SCHEMA)}`
+            content: systemMessage
         }, {
             role: "user",
             content: userPrompt,
@@ -126,8 +168,9 @@ async function generateScript(userPrompt) {
     return JSON.parse(completion.content);
 }
 
-async function generateAssets(script) {
+async function generateAssets(script, characterInfo) {
     const assetPromises = [];
+    const characterMap = new Map(characterInfo.map(c => [c.name, c]));
 
     for (const scene of script.scenes) {
         // Generate background
@@ -144,8 +187,10 @@ async function generateAssets(script) {
             );
             // Generate TTS audio
             if (element.dialogue && element.dialogue.trim() !== "") {
+                const character = characterMap.get(element.character_name);
+                const voiceId = character ? character.voice : 'en-male'; // Default voice
                 assetPromises.push(
-                    websim.textToSpeech({ text: element.dialogue, voice: "en-male" })
+                    websim.textToSpeech({ text: element.dialogue, voice: voiceId })
                         .then(result => element.audio_url = result.url)
                 );
             }
@@ -209,3 +254,74 @@ async function playYTP(script) {
     loadingIndicator.style.display = 'none';
 }
 
+
+// --- Advanced Options Logic ---
+function updateCharacterCards() {
+    characterSettings.innerHTML = '';
+    const count = parseInt(charCountInput.value, 10);
+
+    for (let i = 1; i <= count; i++) {
+        const card = document.createElement('div');
+        card.className = 'character-card';
+
+        const title = document.createElement('h4');
+        title.textContent = `Character ${i}`;
+
+        const nameGroup = document.createElement('div');
+        nameGroup.className = 'option-group';
+        const nameLabel = document.createElement('label');
+        nameLabel.textContent = 'Name';
+        nameLabel.htmlFor = `char-name-${i}`;
+        const nameInput = document.createElement('input');
+        nameInput.type = 'text';
+        nameInput.id = `char-name-${i}`;
+        nameInput.className = 'char-name-input';
+        nameInput.value = `Character ${i}`;
+        nameGroup.append(nameLabel, nameInput);
+
+        const voiceGroup = document.createElement('div');
+        voiceGroup.className = 'option-group';
+        const voiceLabel = document.createElement('label');
+        voiceLabel.textContent = 'Voice';
+        voiceLabel.htmlFor = `char-voice-${i}`;
+        const voiceSelect = document.createElement('select');
+        voiceSelect.id = `char-voice-${i}`;
+        voiceSelect.className = 'char-voice-select';
+
+        AVAILABLE_VOICES.forEach((voice, index) => {
+            const option = document.createElement('option');
+            option.value = voice.id;
+            option.textContent = voice.name;
+            voiceSelect.appendChild(option);
+        });
+        // Set a different default voice for each character card
+        voiceSelect.selectedIndex = (i - 1) % AVAILABLE_VOICES.length;
+
+        voiceGroup.append(voiceLabel, voiceSelect);
+        card.append(title, nameGroup, voiceGroup);
+        characterSettings.appendChild(card);
+    }
+}
+
+function getCharacterInfo() {
+    const characters = [];
+    const count = parseInt(charCountInput.value, 10);
+    for (let i = 1; i <= count; i++) {
+        const name = document.getElementById(`char-name-${i}`).value;
+        const voice = document.getElementById(`char-voice-${i}`).value;
+        if (name) {
+            characters.push({ name, voice });
+        }
+    }
+    return characters;
+}
+
+toggleOptionsBtn.addEventListener('click', () => {
+    const isHidden = optionsPanel.classList.toggle('hidden');
+    toggleOptionsBtn.textContent = isHidden ? '(Show)' : '(Hide)';
+});
+
+charCountInput.addEventListener('input', updateCharacterCards);
+
+// Initial setup
+document.addEventListener('DOMContentLoaded', updateCharacterCards);
