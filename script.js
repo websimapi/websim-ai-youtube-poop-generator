@@ -320,123 +320,59 @@ async function playAudioThroughDestination(url, audioContext, audioDestination) 
         try {
             console.log(`Attempting to play audio through destination: ${url}`);
             
-            // Method 1: Try Web Audio API with fetch
-            try {
-                console.log(`Method 1: Fetching audio data for Web Audio API: ${url}`);
-                const response = await fetch(url, {
-                    mode: 'cors',
-                    headers: {
-                        'Accept': 'audio/*',
-                        'Cache-Control': 'no-cache'
-                    }
-                });
-                
-                if (!response.ok) {
-                    throw new Error(`HTTP error! status: ${response.status}`);
-                }
-                
-                const arrayBuffer = await response.arrayBuffer();
-                console.log(`Successfully fetched ${arrayBuffer.byteLength} bytes of audio data`);
-                
-                const audioBuffer = await audioContext.decodeAudioData(arrayBuffer);
-                console.log(`Audio decoded successfully: ${audioBuffer.duration}s, ${audioBuffer.numberOfChannels} channels`);
-                
-                // Create buffer source and play through destination
-                const source = audioContext.createBufferSource();
-                source.buffer = audioBuffer;
-                source.connect(audioDestination);
-                
-                source.onended = () => {
-                    console.log(`Audio playback completed via Web Audio API: ${url}`);
-                    resolve();
-                };
-                
-                source.start(0);
-                console.log(`Started audio playback via Web Audio API: ${url}`);
-                return; // Success!
-                
-            } catch (webAudioError) {
-                console.warn(`Method 1 (Web Audio API) failed for ${url}:`, webAudioError);
-            }
-            
-            // Method 2: Try Audio element with MediaElementSource
-            try {
-                console.log(`Method 2: Using Audio element with MediaElementSource: ${url}`);
-                const audio = new Audio();
-                audio.crossOrigin = 'anonymous';
-                
-                await new Promise((audioResolve, audioReject) => {
-                    audio.oncanplaythrough = () => audioResolve();
-                    audio.onerror = (error) => audioReject(error);
-                    audio.onloadstart = () => console.log(`Audio element started loading: ${url}`);
-                    audio.onloadeddata = () => console.log(`Audio element loaded data: ${url}`);
-                    
-                    // Timeout to prevent hanging
-                    setTimeout(() => audioReject(new Error('Audio loading timeout')), 10000);
-                    
-                    audio.src = url;
-                    audio.load();
-                });
-                
-                console.log(`Audio element ready, creating MediaElementSource: ${url}`);
-                const source = audioContext.createMediaElementSource(audio);
-                
-                // Create gain node for volume control and connect to destination
-                const gainNode = audioContext.createGain();
-                gainNode.gain.value = 1.0;
-                source.connect(gainNode);
-                gainNode.connect(audioDestination);
-                
-                // Also connect to speakers so we can hear it during generation
-                gainNode.connect(audioContext.destination);
-                
-                await new Promise((playResolve) => {
-                    audio.onended = () => {
-                        console.log(`Audio element playback completed: ${url}`);
-                        playResolve();
-                    };
-                    
-                    audio.onerror = (error) => {
-                        console.error(`Audio element playback error: ${url}`, error);
-                        playResolve(); // Continue anyway
-                    };
-                    
-                    // Timeout safety net
-                    setTimeout(() => {
-                        console.warn(`Audio playback timeout, forcing completion: ${url}`);
-                        playResolve();
-                    }, 15000);
-                    
-                    audio.play().catch(playError => {
-                        console.error(`Error starting audio element playback: ${url}`, playError);
-                        playResolve();
-                    });
-                });
-                
-                console.log(`Method 2 completed successfully: ${url}`);
+            // Check if audio context and destination are available
+            if (!audioContext || !audioDestination) {
+                console.log("No audio context or destination available, skipping audio");
                 resolve();
                 return;
-                
-            } catch (elementError) {
-                console.warn(`Method 2 (Audio element) failed for ${url}:`, elementError);
             }
             
-            // Method 3: Create silence as fallback
-            console.log(`All audio methods failed, creating silent placeholder: ${url}`);
-            const silentBuffer = audioContext.createBuffer(1, audioContext.sampleRate * 2, audioContext.sampleRate); // 2 seconds of silence
-            const source = audioContext.createBufferSource();
-            source.buffer = silentBuffer;
-            source.connect(audioDestination);
+            // Create an Audio element (this bypasses CORS for playback)
+            const audio = new Audio();
+            audio.crossOrigin = 'anonymous';
             
-            source.onended = () => {
-                console.log(`Silent placeholder completed: ${url}`);
+            // Set up event handlers
+            audio.onended = () => {
+                console.log(`Audio finished playing: ${url}`);
                 resolve();
             };
             
-            source.start(0);
+            audio.onerror = (error) => {
+                console.warn(`Audio playback blocked by CORS for ${url}. This is expected due to server CORS policy.`);
+                console.log("Continuing without audio for this element...");
+                resolve(); // Resolve anyway to continue
+            };
+            
+            audio.oncanplaythrough = () => {
+                try {
+                    console.log(`Audio can play through, starting playback: ${url}`);
+                    // Create a MediaElementAudioSourceNode and connect to destination
+                    const source = audioContext.createMediaElementSource(audio);
+                    source.connect(audioDestination);
+                    
+                    // Start playback
+                    audio.play().catch(playError => {
+                        console.warn(`CORS prevented audio playback for ${url}. Video will be generated without audio.`);
+                        resolve();
+                    });
+                } catch (sourceError) {
+                    console.warn(`CORS issue creating audio source for ${url}. Continuing without audio...`);
+                    resolve();
+                }
+            };
+            
+            // Set timeout to prevent hanging
+            setTimeout(() => {
+                console.warn(`Audio playback timeout for ${url} - likely CORS blocked`);
+                resolve();
+            }, 5000); // Reduced timeout since CORS failures happen quickly
+            
+            // Start loading the audio
+            audio.src = url;
+            audio.load();
             
         } catch (error) {
-            console.error(`Critical error in playAudioThroughDestination for ${url}:`, error);
+            console.warn(`CORS or other error in playAudioThroughDestination for ${url}:`, error.message);
             resolve(); // Always resolve to continue video generation
         }
     });
@@ -451,148 +387,36 @@ async function playAudioThroughDestination(url, audioContext, audioDestination) 
  */
 async function concatenateAudio(script, audioContext) {
     console.log("Starting audio concatenation...");
+    console.warn("NOTE: Audio concatenation may fail due to CORS restrictions on TTS audio URLs");
+    
     if (!script || !script.scenes || script.scenes.length === 0) {
         console.log("No scenes found in script. Returning null for audio.");
         return null;
     }
 
-    let sceneDurationsSec = [];
-    try {
-        sceneDurationsSec = await Promise.all(
-            script.scenes.map(async (scene, i) => {
-                const elementsWithAudio = scene.elements.filter(el => el.audio_url);
-                if (elementsWithAudio.length > 0) {
-                    try {
-                        const durationsMs = await Promise.all(elementsWithAudio.map(el => getAudioDuration(el.audio_url)));
-                        const totalDurationMs = durationsMs.reduce((a, b) => a + b, 0);
-                        console.log(`Scene ${i} has ${elementsWithAudio.length} audio clips with total duration: ${totalDurationMs}ms`);
-                        return totalDurationMs / 1000;
-                    } catch (error) {
-                        console.error(`Error calculating audio duration for scene ${i}, defaulting to 3s.`, error);
-                        return 3;
-                    }
-                }
-                console.log(`Scene ${i} has no audio, defaulting to 3s duration.`);
-                return 3; // 3 seconds for scenes without audio
-            })
-        );
-    } catch(e) {
-        console.error("A critical error occurred while calculating scene durations. Aborting audio concatenation.", e);
+    // Check if any audio URLs exist
+    const hasAudioUrls = script.scenes.some(scene => 
+        scene.elements.some(el => el.audio_url)
+    );
+    
+    if (!hasAudioUrls) {
+        console.log("No audio URLs found in script. Skipping audio concatenation.");
         return null;
     }
 
-    const totalDuration = sceneDurationsSec.reduce((a, b) => a + b, 0);
-    console.log(`Total calculated audio duration: ${totalDuration} seconds.`);
-
-    if (totalDuration <= 0) {
-        console.warn("Total audio duration is 0 or less. No audio will be generated.");
-        return null; // Return null if there's nothing to process
-    }
-
-    const bufferLength = Math.ceil(audioContext.sampleRate * totalDuration);
-    let outputBuffer;
-    try {
-        outputBuffer = audioContext.createBuffer(1, bufferLength, audioContext.sampleRate);
-    } catch (e) {
-        console.error(`Error creating AudioBuffer with length ${bufferLength} and sample rate ${audioContext.sampleRate}.`, e);
-        return null;
-    }
+    console.log("CORS Warning: Due to server CORS policy, audio files cannot be fetched for concatenation.");
+    console.log("Video will be generated without synchronized audio track.");
+    console.log("Audio will play live during recording but may not be captured due to browser security restrictions.");
     
-    let currentTime = 0;
-    for (let i = 0; i < script.scenes.length; i++) {
-        const scene = script.scenes[i];
-        const elementsWithAudio = scene.elements.filter(el => el.audio_url);
-        
-        let timeInScene = 0;
-        for (const element of elementsWithAudio) {
-            console.log(`Processing audio for scene ${i}, element: "${element.dialogue}"`);
-            console.log(`Audio URL: ${element.audio_url}`);
-            
-            let audioBuffer = null;
-            
-            // Method 1: Try direct fetch (current approach)
-            try {
-                console.log(`Method 1: Attempting direct fetch for ${element.audio_url}`);
-                const response = await fetch(element.audio_url, {
-                    mode: 'cors',
-                    headers: {
-                        'Accept': 'audio/*'
-                    }
-                });
-                
-                if (!response.ok) {
-                    throw new Error(`HTTP error! status: ${response.status}`);
-                }
-                
-                console.log(`Fetch successful, response headers:`, Object.fromEntries(response.headers.entries()));
-                const arrayBuffer = await response.arrayBuffer();
-                console.log(`ArrayBuffer size: ${arrayBuffer.byteLength} bytes`);
-                
-                audioBuffer = await audioContext.decodeAudioData(arrayBuffer.slice(0)); // copy buffer
-                console.log(`Method 1 successful: Audio decoded, duration: ${audioBuffer.duration}s`);
-                
-            } catch (error) {
-                console.warn(`Method 1 failed for ${element.audio_url}:`, error);
-                
-                // Method 2: Try using Audio element as source
-                try {
-                    console.log(`Method 2: Attempting Audio element approach for ${element.audio_url}`);
-                    audioBuffer = await loadAudioWithElement(element.audio_url, audioContext);
-                    console.log(`Method 2 successful: Audio loaded via element, duration: ${audioBuffer.duration}s`);
-                    
-                } catch (error2) {
-                    console.warn(`Method 2 failed for ${element.audio_url}:`, error2);
-                    
-                    // Method 3: Try with no-cors mode (won't work for decoding, but let's see what we get)
-                    try {
-                        console.log(`Method 3: Attempting no-cors fetch for ${element.audio_url}`);
-                        const response = await fetch(element.audio_url, { mode: 'no-cors' });
-                        console.log(`Method 3: No-cors fetch completed, but opaque response received`);
-                        
-                        // This approach won't work for audio decoding but helps us understand the CORS issue
-                        throw new Error("No-cors mode produces opaque response, cannot decode audio");
-                        
-                    } catch (error3) {
-                        console.error(`All methods failed for ${element.audio_url}:`, error3);
-                        
-                        // Create a silent buffer of appropriate duration as fallback
-                        const estimatedDuration = element.dialogue ? Math.max(1, element.dialogue.length * 0.1) : 1;
-                        console.log(`Creating silent fallback buffer of ${estimatedDuration}s`);
-                        audioBuffer = audioContext.createBuffer(1, Math.ceil(estimatedDuration * audioContext.sampleRate), audioContext.sampleRate);
-                    }
-                }
-            }
-            
-            if (audioBuffer && audioBuffer.duration > 0) {
-                try {
-                    const outputData = outputBuffer.getChannelData(0);
-                    const inputData = audioBuffer.getChannelData(0);
-                    const startSample = Math.ceil((currentTime + timeInScene) * audioContext.sampleRate);
-                    
-                    console.log(`Copying audio data: startSample=${startSample}, inputLength=${inputData.length}, outputLength=${outputData.length}`);
-                    
-                    // Ensure we don't exceed buffer bounds
-                    const samplesToCopy = Math.min(inputData.length, outputData.length - startSample);
-                    if (samplesToCopy > 0) {
-                        outputData.set(inputData.subarray(0, samplesToCopy), startSample);
-                        console.log(`Successfully copied ${samplesToCopy} samples`);
-                    } else {
-                        console.warn(`No samples to copy: samplesToCopy=${samplesToCopy}`);
-                    }
-                    
-                    timeInScene += audioBuffer.duration;
-                } catch (copyError) {
-                    console.error(`Error copying audio data:`, copyError);
-                }
-            } else {
-                console.warn(`Invalid audio buffer for element: ${element.dialogue}`);
-            }
-        }
-        currentTime += sceneDurationsSec[i];
-    }
-    
-    console.log("Audio concatenation finished successfully.");
-    return outputBuffer;
+    // Return null to indicate no audio track - video will be generated without synchronized audio
+    return null;
+
+    /* 
+    // Previous audio concatenation code removed since it fails due to CORS
+    // Keeping this comment for reference - the issue is that audio URLs from
+    // websim.textToSpeech() are served from page-audio.websim.com without
+    // proper CORS headers, making them inaccessible via fetch() or XMLHttpRequest
+    */
 }
 
 /**
@@ -671,6 +495,7 @@ function loadAudioWithElement(url, audioContext) {
  */
 async function generateVideoFile(ytp) {
     console.log("Starting video file generation for:", ytp.prompt);
+    console.warn("IMPORTANT: Due to CORS restrictions on TTS audio, video will be generated without synchronized audio");
     
     try {
         // 1. Setup Canvas for rendering
@@ -693,20 +518,15 @@ async function generateVideoFile(ytp) {
         
         console.log(`Canvas setup: ${canvas.width}x${canvas.height}`);
 
-        // 2. Setup Audio Context and Destination with enhanced configuration
+        // 2. Setup Audio Context and Destination (attempt, but expect CORS failures)
         let audioContext;
         let audioDestination;
         let audioStream = null;
         let audioSetupSuccess = false;
 
         try {
-            console.log("Setting up enhanced audio context and destination...");
-            
-            // Create audio context with specific sample rate for better compatibility
-            audioContext = new (window.AudioContext || window.webkitAudioContext)({
-                sampleRate: 44100,
-                latencyHint: 'interactive'
-            });
+            console.log("Attempting audio setup (may fail due to CORS restrictions)...");
+            audioContext = new (window.AudioContext || window.webkitAudioContext)();
             console.log(`AudioContext created: sampleRate=${audioContext.sampleRate}, state=${audioContext.state}`);
             
             // Resume audio context if suspended
@@ -715,64 +535,34 @@ async function generateVideoFile(ytp) {
                 console.log("AudioContext resumed");
             }
             
-            // Create a master gain node for better audio control
-            const masterGain = audioContext.createGain();
-            masterGain.gain.value = 1.0;
-            
             // Create destination for capturing audio
             audioDestination = audioContext.createMediaStreamDestination();
-            masterGain.connect(audioDestination);
-            
-            // Also connect to speakers for monitoring
-            masterGain.connect(audioContext.destination);
-            
             audioStream = audioDestination.stream;
-            console.log(`Enhanced audio destination created with ${audioStream.getAudioTracks().length} audio tracks`);
-            
-            // Verify audio track properties
-            const audioTracks = audioStream.getAudioTracks();
-            if (audioTracks.length > 0) {
-                const track = audioTracks[0];
-                console.log(`Audio track details: enabled=${track.enabled}, readyState=${track.readyState}, kind=${track.kind}`);
-                const settings = track.getSettings();
-                console.log(`Audio track settings:`, settings);
-            }
-            
+            console.log(`Audio destination created with ${audioStream.getAudioTracks().length} audio tracks`);
             audioSetupSuccess = true;
             
         } catch (error) {
-            console.error("Enhanced audio setup failed:", error);
+            console.warn("Audio setup failed (expected due to CORS):", error.message);
             console.log("Proceeding with video-only generation");
         }
 
-        // 3. Setup MediaRecorder with enhanced options
+        // 3. Setup MediaRecorder for video-only
         const chunks = [];
         const videoStream = canvas.captureStream(30); // 30 FPS
-        console.log("Canvas and video stream prepared.");
+        console.log("Canvas and video stream prepared for video-only recording.");
 
-        // 4. Combine streams and start recording with better configuration
+        // 4. Use video stream only (audio blocked by CORS)
         const videoTracks = videoStream.getVideoTracks();
-        const audioTracks = audioSetupSuccess && audioStream ? audioStream.getAudioTracks() : [];
-        console.log(`Combining streams: ${videoTracks.length} video track(s), ${audioTracks.length} audio track(s).`);
+        console.log(`Setting up video-only recording with ${videoTracks.length} video track(s)`);
+        console.log("Audio tracks skipped due to CORS restrictions on TTS audio URLs");
 
-        const combinedStream = new MediaStream([...videoTracks, ...audioTracks]);
-        console.log(`Combined stream created with ${combinedStream.getTracks().length} total tracks`);
+        const combinedStream = new MediaStream([...videoTracks]);
+        console.log(`Stream created with ${combinedStream.getTracks().length} total tracks (video only)`);
         
-        // Log detailed track information
-        combinedStream.getTracks().forEach((track, index) => {
-            console.log(`Track ${index}: kind=${track.kind}, enabled=${track.enabled}, readyState=${track.readyState}`);
-            if (track.kind === 'audio') {
-                const settings = track.getSettings();
-                console.log(`Audio track ${index} settings:`, settings);
-            }
-        });
-        
-        // Enhanced MediaRecorder configuration
+        // Check MediaRecorder support with video-only codecs
         const mimeTypes = [
-            'video/webm; codecs=vp8,opus',
-            'video/webm; codecs=vp9,opus', 
-            'video/webm; codecs=h264,aac',
             'video/webm; codecs=vp8',
+            'video/webm; codecs=vp9', 
             'video/webm'
         ];
         
@@ -780,92 +570,65 @@ async function generateVideoFile(ytp) {
         for (const mimeType of mimeTypes) {
             if (MediaRecorder.isTypeSupported(mimeType)) {
                 selectedMimeType = mimeType;
-                console.log(`Using MIME type: ${mimeType}`);
+                console.log(`Using video-only MIME type: ${mimeType}`);
                 break;
             }
         }
         
         if (!selectedMimeType) {
-            throw new Error("No supported MIME type found for MediaRecorder");
+            throw new Error("No supported video MIME type found for MediaRecorder");
         }
         
-        const recorderOptions = { 
+        const recorder = new MediaRecorder(combinedStream, { 
             mimeType: selectedMimeType,
-            videoBitsPerSecond: 2500000, // 2.5 Mbps
-        };
-        
-        // Only add audio bitrate if we have audio
-        if (audioSetupSuccess && audioTracks.length > 0) {
-            recorderOptions.audioBitsPerSecond = 128000; // 128 kbps
-        }
-        
-        console.log("MediaRecorder options:", recorderOptions);
-        
-        const recorder = new MediaRecorder(combinedStream, recorderOptions);
+            videoBitsPerSecond: 2500000 // 2.5 Mbps
+        });
         
         recorder.ondataavailable = e => {
             if (e.data.size > 0) {
                 chunks.push(e.data);
-                console.log(`Data chunk received: ${e.data.size} bytes, type: ${e.data.type}`);
+                console.log(`Data chunk received: ${e.data.size} bytes`);
             }
         };
 
         recorder.onstop = () => {
-            console.log("MediaRecorder stopped. Creating blob...");
-            const blob = new Blob(chunks, { type: selectedMimeType });
-            console.log(`Final blob created: ${blob.size} bytes, type: ${blob.type}`);
+            console.log("MediaRecorder stopped. Creating video-only blob...");
+            const blob = new Blob(chunks, { type: 'video/webm' });
+            console.log(`Final video-only blob created: ${blob.size} bytes`);
             
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
             const safePrompt = (ytp.prompt || 'ytp').substring(0, 30).replace(/[^a-z0-9]/gi, '_').toLowerCase();
-            a.download = `${safePrompt}.webm`;
+            a.download = `${safePrompt}_video_only.webm`;
             document.body.appendChild(a);
             a.click();
             URL.revokeObjectURL(url);
             a.remove();
-            
-            // Cleanup audio context
-            if (audioContext && audioContext.state !== 'closed') {
-                audioContext.close().then(() => {
-                    console.log("AudioContext closed successfully");
-                }).catch(err => {
-                    console.error("Error closing AudioContext:", err);
-                });
+            if (audioContext) {
+                audioContext.close();
+                console.log("AudioContext closed");
             }
-            console.log("Download triggered and resources cleaned up.");
+            console.log("Video-only download triggered and resources cleaned up.");
         };
 
         recorder.onerror = (event) => {
             console.error("MediaRecorder error:", event.error);
         };
 
-        recorder.onstart = () => {
-            console.log("MediaRecorder started successfully");
-        };
-
-        console.log("Starting MediaRecorder...");
-        recorder.start(100); // Collect data every 100ms for smoother recording
+        console.log("Starting video-only MediaRecorder...");
+        recorder.start(1000); // Collect data every second
         console.log("MediaRecorder started with options:", recorder.mimeType);
         
-        // 5. Render video content to canvas with enhanced audio playback
-        if (audioSetupSuccess) {
-            console.log("Starting render with audio...");
-            await renderYTPtoCanvas(ytp.script, ctx, canvas.width, canvas.height, audioContext, audioDestination);
-        } else {
-            console.log("Starting render without audio (fallback)...");
-            await renderYTPtoCanvas(ytp.script, ctx, canvas.width, canvas.height, null, null);
-        }
+        // 5. Render video content to canvas (audio will attempt to play but may be blocked)
+        console.log("Starting canvas rendering. Audio may play during recording but won't be synchronized due to CORS.");
+        await renderYTPtoCanvas(ytp.script, ctx, canvas.width, canvas.height, audioContext, audioDestination);
         
         // 6. Stop recording and trigger download
-        console.log("Stopping MediaRecorder after render completion...");
-        recorder.stop();
-        
-        // Stop all tracks to free resources
-        combinedStream.getTracks().forEach(track => {
-            track.stop();
-            console.log(`Stopped track: ${track.kind}`);
-        });
+        setTimeout(() => {
+            console.log("Stopping MediaRecorder...");
+            recorder.stop();
+        }, 500);
         
     } catch (error) {
         console.error("Video generation failed:", error);
