@@ -5,8 +5,10 @@ const loadingStatus = document.getElementById('loading-status');
 const playerContainer = document.getElementById('player-container');
 const stage = document.getElementById('stage');
 const errorMessage = document.getElementById('error-message');
-const uploadInput = document.getElementById('asset-upload-input');
-const uploadPreview = document.getElementById('uploaded-assets-preview');
+const videoPlayer = document.getElementById('video-player');
+const postGenerationActions = document.getElementById('post-generation-actions');
+const replayBtn = document.getElementById('replay-btn');
+const downloadBtn = document.getElementById('download-btn');
 
 // --- New elements for gallery and view switching ---
 const showGeneratorBtn = document.getElementById('show-generator-btn');
@@ -24,8 +26,6 @@ const toggleOptionsBtn = document.getElementById('toggle-options-btn');
 const optionsPanel = document.getElementById('options-panel');
 const charCountInput = document.getElementById('char-count-input');
 const characterSettings = document.getElementById('character-settings');
-
-let uploadedAssets = [];
 
 const AVAILABLE_VOICES = [
     { id: "pNInz6obpgDQGcFmaJgB", name: "Adam" }, { id: "Xb7hH8MSUJpSbSDYk0k2", name: "Alice" },
@@ -53,21 +53,6 @@ const AVAILABLE_VOICES = [
 ];
 
 
-const EFFECT_PRESETS = {
-    // CSS Filter based effects
-    "invert": "invert(1)",
-    "hue-shift": "hue-rotate(90deg)",
-    "blur-light": "blur(4px)",
-    "blur-heavy": "blur(10px)",
-    "saturate": "saturate(3)",
-    // Class-based effects (require CSS)
-    "glitch": "glitch-effect",
-    "color-overlay-red": "rgba(255, 0, 0, 0.4)",
-    "color-overlay-blue": "rgba(0, 0, 255, 0.4)",
-    "color-overlay-green": "rgba(0, 255, 0, 0.4)",
-};
-
-
 const YTP_SCRIPT_SCHEMA = {
   type: "object",
   properties: {
@@ -79,19 +64,7 @@ const YTP_SCRIPT_SCHEMA = {
         properties: {
           background_prompt: {
             type: "string",
-            description: "A DALL-E prompt for the background image of the scene. Should be surreal, glitchy, or funny. Can be 'user_uploaded_asset' if using a user's background.",
-          },
-          background_url: {
-            type: "string",
-            description: "URL of a user-uploaded background asset. If provided, 'background_prompt' should be 'user_uploaded_asset'."
-          },
-          background_effects: {
-              type: "array",
-              description: "A list of visual effects to apply to the background. For example: ['invert', 'glitch', 'blur-heavy']",
-              items: {
-                  type: "string",
-                  enum: Object.keys(EFFECT_PRESETS)
-              }
+            description: "A DALL-E prompt for the background image of the scene. Should be surreal, glitchy, or funny.",
           },
           elements: {
             type: "array",
@@ -101,11 +74,7 @@ const YTP_SCRIPT_SCHEMA = {
               properties: {
                 asset_prompt: {
                   type: "string",
-                  description: "A DALL-E prompt for a single, isolated visual element with a transparent background. e.g., 'a cartoon dog, pixel art style'. Should be 'user_uploaded_asset' if using a pre-uploaded asset.",
-                },
-                asset_url: {
-                  type: "string",
-                  description: "URL of a user-uploaded asset (image, video, or SWF). If provided, 'asset_prompt' is ignored. The AI must use this exact URL string from the user-provided assets list.",
+                  description: "A DALL-E prompt for a single, isolated visual element with a transparent background. e.g., 'a cartoon dog, pixel art style', 'a photorealistic banana'.",
                 },
                 character_name: {
                    type: "string",
@@ -114,10 +83,6 @@ const YTP_SCRIPT_SCHEMA = {
                 dialogue: {
                   type: "string",
                   description: "A short, nonsensical, or out-of-context line of dialogue for this element. Max 10 words. Can be an empty string.",
-                },
-                audio_url: {
-                    type: "string",
-                    description: "URL of a user-uploaded audio asset. If provided, 'dialogue' is ignored. The AI must use this exact URL string from the user-provided assets list.",
                 },
                 position: {
                   type: "object",
@@ -133,14 +98,6 @@ const YTP_SCRIPT_SCHEMA = {
                   enum: ["none", "shake", "zoom-in", "slide-in-left", "bounce"],
                   description: "A simple animation to apply to the element. 'bounce' makes the element move and bounce off the edges of the video player.",
                 },
-                effects: {
-                    type: "array",
-                    description: "A list of visual effects to apply to this element. For example: ['invert', 'blur-light']",
-                    items: {
-                        type: "string",
-                        enum: ["invert", "hue-shift", "blur-light", "saturate"] // Limited set for elements
-                    }
-                }
               },
               required: ["asset_prompt", "character_name", "dialogue", "position", "size", "animation"],
             },
@@ -165,42 +122,54 @@ generateBtn.addEventListener('click', async () => {
     setLoading(true, '1. Creating a bizarre script...');
     hideError();
     playerContainer.classList.add('hidden');
+    videoPlayer.style.display = 'none';
+    stage.style.display = 'block';
+    postGenerationActions.classList.add('hidden');
     
     try {
         // --- Step 1: Generate Script ---
         const characterInfo = getCharacterInfo();
         const characterPrompt = `The video must feature the following characters: ${JSON.stringify(characterInfo)}. When assigning dialogue, you MUST use the "character_name" property to specify which character is speaking.`;
-        
-        let uploadedAssetsPrompt = '';
-        const readyAssets = uploadedAssets.filter(a => a.status === 'uploaded');
-        if (readyAssets.length > 0) {
-            const assetList = readyAssets.map(a => `- ${a.name} (${a.type}): ${a.url}`).join('\n');
-            uploadedAssetsPrompt = `The user has provided the following assets. You can and should incorporate them into the YTP. To use an asset, you MUST copy its exact URL into the appropriate field ('asset_url', 'audio_url', or 'background_url').\n\nUploaded Assets:\n${assetList}\n\nWhen using a user's asset, set its corresponding prompt (e.g., 'asset_prompt') to 'user_uploaded_asset'. You can use uploaded audio files by placing their URL in the 'audio_url' field.`;
-        }
-
-        const allowEffects = document.getElementById('allow-effects-toggle').checked;
 
         // --- Step 1: Generate Script ---
-        const script = await generateScript(userPrompt, characterPrompt, uploadedAssetsPrompt, allowEffects);
+        const script = await generateScript(userPrompt, characterPrompt);
 
         // --- Step 2: Generate Assets ---
         setLoading(true, '2. Generating images and audio...');
         const populatedScript = await generateAssets(script, characterInfo);
 
+        // --- Step 3: Record YTP as a video ---
+        setLoading(true, '3. Recording video... (this can take a moment)');
+        const videoBlob = await recordYTP(populatedScript);
+        const videoUrl = await websim.upload(videoBlob);
+
         // --- Step 4: Save to Database ---
-        setLoading(true, '3. Saving masterpiece to the archives...');
+        setLoading(true, '4. Saving masterpiece to the archives...');
         if (populatedScript.scenes && populatedScript.scenes.length > 0) {
-            await room.collection('ytp_v1').create({
+            await room.collection('ytp_v2').create({
                 prompt: userPrompt,
                 script: populatedScript,
                 thumbnail_url: populatedScript.scenes[0].background_url,
+                video_url: videoUrl,
             });
         }
 
         // --- Step 5: Play YTP ---
         setLoading(false);
         playerContainer.classList.remove('hidden');
-        await playYTP(populatedScript);
+        await playYTP({ video_url: videoUrl });
+
+        // --- Show post-generation actions ---
+        postGenerationActions.classList.remove('hidden');
+        replayBtn.onclick = () => playYTP({ video_url: videoUrl });
+        downloadBtn.onclick = () => {
+            const a = document.createElement('a');
+            a.href = videoUrl;
+            a.download = `ytp_${userPrompt.substring(0, 20)}.webm`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+        };
 
     } catch (error) {
         console.error("YTP Generation Failed:", error);
@@ -234,6 +203,7 @@ function setLoading(isLoading, statusText = '') {
     if (isLoading) {
         loadingIndicator.classList.remove('hidden');
         loadingStatus.textContent = statusText;
+        postGenerationActions.classList.add('hidden');
     } else {
         loadingIndicator.classList.add('hidden');
     }
@@ -248,13 +218,8 @@ function hideError() {
     errorMessage.classList.add('hidden');
 }
 
-async function generateScript(userPrompt, characterPrompt, uploadedAssetsPrompt, allowEffects) {
-    let effectsInstruction = `Feel free to use the 'background_effects' and 'effects' properties to make the video more chaotic and visually jarring.`;
-    if (!allowEffects) {
-        effectsInstruction = `You are NOT allowed to use visual effects. The 'background_effects' and 'effects' properties MUST be empty arrays [].`;
-    }
-
-    const systemMessage = `You are a chaotic and surreal YouTube Poop (YTP) script generator. Your goal is to create a short, funny, and nonsensical script based on the user's prompt. A YTP often involves rapid cuts, repeated sounds, glitches, and unexpected juxtapositions. Generate a script with 3 to 5 scenes. Each scene should have 1 to 3 elements. Keep dialogue very short and strange. The 'bounce' animation is good for elements that should move around the screen chaotically. ${effectsInstruction} ${characterPrompt} ${uploadedAssetsPrompt} Respond directly with JSON following this schema, and no other text: ${JSON.stringify(YTP_SCRIPT_SCHEMA)}`;
+async function generateScript(userPrompt, characterPrompt) {
+    const systemMessage = `You are a chaotic and surreal YouTube Poop (YTP) script generator. Your goal is to create a short, funny, and nonsensical script based on the user's prompt. A YTP often involves rapid cuts, repeated sounds, glitches, and unexpected juxtapositions. Generate a script with 3 to 5 scenes. Each scene should have 1 to 3 elements. Keep dialogue very short and strange. The 'bounce' animation is good for elements that should move around the screen chaotically. ${characterPrompt} Respond directly with JSON following this schema, and no other text: ${JSON.stringify(YTP_SCRIPT_SCHEMA)}`;
 
     const completion = await websim.chat.completions.create({
         messages: [{
@@ -275,25 +240,20 @@ async function generateAssets(script, characterInfo) {
     const characterMap = new Map(characterInfo.map(c => [c.name, c]));
 
     for (const scene of script.scenes) {
-        // Generate background if not user-provided
-        if (scene.background_prompt !== 'user_uploaded_asset' && !scene.background_url) {
-            assetPromises.push(
-                websim.imageGen({ prompt: scene.background_prompt, aspect_ratio: "16:9" })
-                    .then(result => scene.background_url = result.url)
-            );
-        }
+        // Generate background
+        assetPromises.push(
+            websim.imageGen({ prompt: scene.background_prompt, aspect_ratio: "16:9" })
+                .then(result => scene.background_url = result.url)
+        );
 
         for (const element of scene.elements) {
-            // Generate element image if not user-provided
-            if (element.asset_prompt !== 'user_uploaded_asset' && !element.asset_url) {
-                assetPromises.push(
-                    websim.imageGen({ prompt: element.asset_prompt, transparent: true })
-                        .then(result => element.asset_url = result.url)
-                );
-            }
-            
-            // Generate TTS audio if dialogue exists and no audio file is provided
-            if (!element.audio_url && element.dialogue && element.dialogue.trim() !== "" && element.character_name !== 'none') {
+            // Generate element image
+            assetPromises.push(
+                websim.imageGen({ prompt: element.asset_prompt, transparent: true })
+                    .then(result => element.asset_url = result.url)
+            );
+            // Generate TTS audio
+            if (element.dialogue && element.dialogue.trim() !== "" && element.character_name !== 'none') {
                 const character = characterMap.get(element.character_name);
                 const voiceId = character ? character.voice : 'en-male'; // Default voice
                 assetPromises.push(
@@ -308,170 +268,26 @@ async function generateAssets(script, characterInfo) {
     return script;
 }
 
-async function playYTP(script) {
-    stage.innerHTML = ''; // Clear previous YTP
-    // Re-add the effects overlay after clearing
-    const effectsOverlay = document.createElement('div');
-    effectsOverlay.id = 'background-effects-overlay';
-    stage.appendChild(effectsOverlay);
+async function playYTP(ytp) {
+    stage.innerHTML = '';
+    stage.style.display = 'none';
+    videoPlayer.style.display = 'block';
 
-    // Make sure player is visible
     playerContainer.classList.remove('hidden');
     hideError();
-    setLoading(true, 'Playing YTP...');
-    
-    let animationFrameId = null; // To control the animation loop
+    setLoading(true, 'Loading video...');
 
-    for (const scene of script.scenes) {
-        // Set background
-        stage.style.backgroundImage = `url(${scene.background_url})`;
-        
-        // Handle background effects
-        const overlay = document.getElementById('background-effects-overlay');
-        applyEffects(stage, overlay, scene.background_effects);
-
-        const sceneElements = [];
-        const bouncingElements = [];
-
-        // Add all visual elements to the stage first
-        for (const element of scene.elements) {
-            if (!element.asset_url) continue; // Skip elements without a visual asset
-
-            const assetType = getAssetTypeFromUrl(element.asset_url);
-            let el;
-
-            if (assetType === 'image') {
-                el = document.createElement('img');
-                el.src = element.asset_url;
-            } else if (assetType === 'video') {
-                el = document.createElement('video');
-                el.src = element.asset_url;
-                el.autoplay = true;
-                el.loop = true;
-                el.muted = true;
-                el.playsInline = true;
-            } else if (assetType === 'swf') {
-                el = document.createElement('div'); // A container for the ruffle player
-                const rufflePlayer = document.createElement('ruffle-player');
-                // Ruffle's source must be set via JS property, not attribute, for immediate loading
-                rufflePlayer.load(element.asset_url); 
-                el.appendChild(rufflePlayer);
-            } else {
-                continue; // Skip unknown asset types
-            }
-            
-            el.classList.add('scene-asset');
-            el.style.left = `${element.position.x}%`;
-            el.style.top = `${element.position.y}%`;
-            el.style.width = `${element.size || 25}%`; // Default size
-            
-            // Apply element-specific effects (filters only for now)
-            applyEffects(el, null, element.effects);
-
-            if (element.animation && element.animation !== 'none') {
-                 if (element.animation === 'bounce') {
-                    // Prepare for JS-based animation
-                    bouncingElements.push({
-                        el,
-                        x: element.position.x,
-                        y: element.position.y,
-                        // Assign a random initial velocity
-                        vx: (Math.random() - 0.5) * 0.4, // Velocity in % per frame
-                        vy: (Math.random() - 0.5) * 0.4
-                    });
-                } else {
-                    // Use existing CSS animation
-                    el.classList.add(element.animation);
-                }
-            }
-            
-            stage.appendChild(el);
-            sceneElements.push(el);
-        }
-
-        // Start animation loop for bouncing elements
-        if (bouncingElements.length > 0) {
-            let lastTime = 0;
-            const animateBounce = (timestamp) => {
-                if (!lastTime) lastTime = timestamp;
-                const deltaTime = timestamp - lastTime;
-                lastTime = timestamp;
-
-                // Move each bouncing element
-                bouncingElements.forEach(item => {
-                    const rect = item.el.getBoundingClientRect();
-                    const parentRect = stage.getBoundingClientRect();
-                    
-                    // Update position
-                    item.x += item.vx * (deltaTime / 16); // Normalize velocity to ~60fps
-                    item.y += item.vy * (deltaTime / 16);
-
-                    // Bounce off walls
-                    // rect width/height in % of parent
-                    const elWidthPercent = (rect.width / parentRect.width) * 100;
-                    const elHeightPercent = (rect.height / parentRect.height) * 100;
-                    
-                    if (item.x - elWidthPercent / 2 < 0) {
-                        item.x = elWidthPercent / 2;
-                        item.vx *= -1;
-                    }
-                    if (item.x + elWidthPercent / 2 > 100) {
-                        item.x = 100 - elWidthPercent / 2;
-                        item.vx *= -1;
-                    }
-                    if (item.y - elHeightPercent / 2 < 0) {
-                        item.y = elHeightPercent / 2;
-                        item.vy *= -1;
-                    }
-                    if (item.y + elHeightPercent / 2 > 100) {
-                        item.y = 100 - elHeightPercent / 2;
-                        item.vy *= -1;
-                    }
-
-                    item.el.style.left = `${item.x}%`;
-                    item.el.style.top = `${item.y}%`;
-                });
-                
-                animationFrameId = requestAnimationFrame(animateBounce);
-            };
-            animationFrameId = requestAnimationFrame(animateBounce);
-        }
-
-        // Now, play audio for each element sequentially
-        const elementsWithAudio = scene.elements.filter(el => el.audio_url);
-        if (elementsWithAudio.length > 0) {
-            for (const element of elementsWithAudio) {
-                 await playAudioAndWait(element.audio_url);
-            }
-        } else {
-            // If there's no audio in the scene, just wait for a fixed duration
-            await new Promise(resolve => setTimeout(resolve, 3000));
-        }
-
-        // Stop the animation loop for the next scene
-        if (animationFrameId) {
-            cancelAnimationFrame(animationFrameId);
-            animationFrameId = null;
-        }
-
-        // Clear stage for next scene
-        sceneElements.forEach(el => el.remove());
-        // Clear background effects for the next scene
-        applyEffects(stage, overlay, []);
-    }
-    
-    // Final scene clear
-    stage.innerHTML = '';
-    // Re-add overlay for next playback
-    const finalOverlay = document.createElement('div');
-    finalOverlay.id = 'background-effects-overlay';
-    stage.appendChild(finalOverlay);
-    stage.style.backgroundImage = 'none';
-    setLoading(true, 'YTP Finished!');
-    await new Promise(resolve => setTimeout(resolve, 2000));
-    setLoading(false);
-    playerContainer.classList.add('hidden');
+    videoPlayer.src = ytp.video_url;
+    videoPlayer.oncanplay = () => {
+        setLoading(false);
+        videoPlayer.play();
+    };
+    videoPlayer.onerror = () => {
+        showError("Could not load video file.");
+        setLoading(false);
+    };
 }
+
 
 /**
  * Plays an audio file and returns a promise that resolves when the audio has finished playing.
@@ -492,45 +308,6 @@ function playAudioAndWait(url) {
     });
 }
 
-/**
- * Applies a list of effect presets to a target element.
- * @param {HTMLElement} targetEl The element to apply effects to (e.g., stage, or an img).
- * @param {HTMLElement | null} overlayEl The overlay element for color/glitch effects.
- * @param {string[] | undefined} effects The array of effect names from the script.
- */
-function applyEffects(targetEl, overlayEl, effects) {
-    if (!effects || effects.length === 0) {
-        targetEl.style.filter = 'none';
-        if (overlayEl) {
-            overlayEl.style.backgroundColor = 'transparent';
-            overlayEl.classList.remove('glitch-effect');
-        }
-        return;
-    }
-
-    const filters = [];
-    if (overlayEl) {
-        overlayEl.style.backgroundColor = 'transparent'; // Reset
-        overlayEl.classList.remove('glitch-effect');
-    }
-
-    effects.forEach(effectName => {
-        const effectValue = EFFECT_PRESETS[effectName];
-        if (!effectValue) return;
-
-        if (effectName.startsWith('color-overlay')) {
-            if (overlayEl) overlayEl.style.backgroundColor = effectValue;
-        } else if (effectName === 'glitch') {
-            if (overlayEl) overlayEl.classList.add(effectValue);
-        } else {
-            // It's a CSS filter
-            filters.push(effectValue);
-        }
-    });
-
-    targetEl.style.filter = filters.length > 0 ? filters.join(' ') : 'none';
-}
-
 
 // --- Gallery Functions ---
 function renderGallery(ytps) {
@@ -544,6 +321,8 @@ function renderGallery(ytps) {
     const reversedYtps = [...ytps].reverse();
 
     reversedYtps.forEach(ytp => {
+        if (!ytp.script || !ytp.thumbnail_url || !ytp.video_url) return; // Skip incomplete records
+
         const card = document.createElement('div');
         card.className = 'gallery-card';
         
@@ -563,16 +342,30 @@ function renderGallery(ytps) {
         author.className = 'gallery-author';
         author.innerHTML = `<img src="https://images.websim.com/avatar/${ytp.username}" class="avatar"> by ${ytp.username}`;
 
+        const buttonGroup = document.createElement('div');
+        buttonGroup.className = 'gallery-buttons';
+
         const replayButton = document.createElement('button');
         replayButton.textContent = 'Replay';
         replayButton.className = 'replay-btn';
         replayButton.onclick = async () => {
-            // Move player into view if it was hidden
-            playerSection.classList.remove('hidden'); 
-            await playYTP(ytp.script);
+            await playYTP(ytp);
+        };
+
+        const downloadButton = document.createElement('button');
+        downloadButton.textContent = 'Download';
+        downloadButton.className = 'download-btn-gallery';
+        downloadButton.onclick = () => {
+            const a = document.createElement('a');
+            a.href = ytp.video_url;
+            a.download = `ytp_${ytp.prompt.substring(0, 20)}.webm`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
         };
         
-        info.append(prompt, author, replayButton);
+        buttonGroup.append(replayButton, downloadButton);
+        info.append(prompt, author, buttonGroup);
         card.append(thumbnail, info);
         galleryGrid.appendChild(card);
     });
@@ -647,106 +440,15 @@ toggleOptionsBtn.addEventListener('click', () => {
 
 charCountInput.addEventListener('input', updateCharacterCards);
 
-
-// --- File Upload Logic ---
-async function handleFileUpload(event) {
-    const files = event.target.files;
-    if (!files || files.length === 0) return;
-
-    uploadedAssets = [];
-    uploadPreview.innerHTML = '';
-
-    Array.from(files).forEach((file, index) => {
-        const id = `asset-${Date.now()}-${index}`;
-        const asset = {
-            id,
-            file,
-            name: file.name,
-            type: getAssetTypeFromFile(file),
-            status: 'uploading',
-            url: null,
-        };
-        uploadedAssets.push(asset);
-        renderPreviewCard(asset);
-    });
-
-    for (const asset of uploadedAssets) {
-        try {
-            const url = await websim.upload(asset.file);
-            asset.url = url;
-            asset.status = 'uploaded';
-        } catch (error) {
-            console.error('Upload failed:', error);
-            asset.status = 'error';
-        }
-        renderPreviewCard(asset); // Re-render with updated status
-    }
-}
-
-function getAssetTypeFromFile(file) {
-    const type = file.type;
-    const name = file.name.toLowerCase();
-    if (type.startsWith('image/')) return 'image';
-    if (type.startsWith('video/')) return 'video';
-    if (type.startsWith('audio/')) return 'audio';
-    if (name.endsWith('.swf')) return 'swf';
-    return 'unknown';
-}
-
-function renderPreviewCard(asset) {
-    let card = document.getElementById(asset.id);
-    if (!card) {
-        card = document.createElement('div');
-        card.id = asset.id;
-        card.className = 'asset-preview-card';
-        uploadPreview.appendChild(card);
-    }
-    
-    let statusText = '';
-    let statusClass = '';
-
-    switch (asset.status) {
-        case 'uploading':
-            statusText = 'Uploading...';
-            statusClass = 'uploading';
-            break;
-        case 'uploaded':
-            statusText = 'Ready!';
-            statusClass = 'success';
-            break;
-        case 'error':
-            statusText = 'Error!';
-            statusClass = 'error';
-            break;
-    }
-
-    card.innerHTML = `
-        <p>${asset.name}</p>
-        <p class="status ${statusClass}">${statusText}</p>
-    `;
-}
-
-uploadInput.addEventListener('change', handleFileUpload);
-
-
 // Initial setup
 document.addEventListener('DOMContentLoaded', () => {
     updateCharacterCards();
-    room.collection('ytp_v1').subscribe(renderGallery);
+    room.collection('ytp_v2').subscribe(renderGallery);
+    room.collection('ytp_v1').subscribe(oldYtps => {
+         // This is to render old records if needed, you might not want this.
+        const currentYtps = room.collection('ytp_v2').getList();
+        if(currentYtps.length === 0 && oldYtps.length > 0) {
+            renderGallery(oldYtps.filter(y => y.script)); // render old ones if no new ones exist
+        }
+    });
 });
-
-
-/**
- * Determines the asset type based on the file extension in a URL.
- * @param {string} url The asset URL.
- * @returns {'image' | 'video' | 'swf' | 'audio' | 'unknown'}
- */
-function getAssetTypeFromUrl(url) {
-    if (!url) return 'unknown';
-    const extension = url.split('.').pop().toLowerCase().split('?')[0];
-    if (['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(extension)) return 'image';
-    if (['mp4', 'webm', 'mov'].includes(extension)) return 'video';
-    if (['swf'].includes(extension)) return 'swf';
-    if (['mp3', 'wav', 'ogg'].includes(extension)) return 'audio';
-    return 'unknown';
-}

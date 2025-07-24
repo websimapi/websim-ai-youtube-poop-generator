@@ -6,13 +6,12 @@
     <title>AI YTP Generator</title>
     <link rel="stylesheet" href="style.css">
     <script src="/websim/websim-socket.js"></script>
-    <script src="https://unpkg.com/@ruffle-rs/ruffle"></script>
 </head>
 <body>
     <div class="container">
         <header>
             <h1>AI YouTube Poop Generator</h1>
-            <p>Enter a theme or a silly idea, and the AI will generate a short, chaotic video for you. It's like a classic "YTP," but made by a robot with a weird sense of humor.</p>
+            <p>Enter a theme or a silly idea, and the AI will generate a short, chaotic video for you. It's like a classic "YTP," but made by a robot.</p>
         </header>
 
         <div class="main-content">
@@ -27,13 +26,6 @@
                         <textarea id="prompt-input" placeholder="e.g., 'A cooking show where the chef is a confused cat' or 'Mario and Sonic argue about philosophy'"></textarea>
                         <button id="generate-btn">Generate YTP</button>
                     </div>
-
-                    <div id="upload-section">
-                        <h3>Upload Your Own Assets (Optional)</h3>
-                        <p>Upload images, MP3s, MP4s, or SWF files for the AI to use.</p>
-                        <input type="file" id="asset-upload-input" multiple accept="image/*,audio/mp3,video/mp4,.swf">
-                        <div id="uploaded-assets-preview"></div>
-                    </div>
         
                     <div id="advanced-options">
                         <h3>Optional Settings <button id="toggle-options-btn">(Show)</button></h3>
@@ -41,10 +33,6 @@
                             <div class="option-group">
                                 <label for="char-count-input">Number of Characters (1-4):</label>
                                 <input type="number" id="char-count-input" min="1" max="4" value="2">
-                            </div>
-                            <div class="option-group toggle-group">
-                                <label for="allow-effects-toggle">Allow AI Visual Effects</label>
-                                <input type="checkbox" id="allow-effects-toggle" class="toggle-switch" checked>
                             </div>
                             <div id="character-settings">
                                 <!-- Character inputs will be generated here by script.js -->
@@ -70,9 +58,12 @@
                     </div>
         
                     <div id="player-container" class="hidden">
-                        <div id="stage">
-                            <div id="background-effects-overlay"></div>
-                        </div>
+                        <video id="video-player" controls style="width: 100%; display: none;"></video>
+                        <div id="stage"></div>
+                    </div>
+                    <div id="post-generation-actions" class="hidden">
+                        <button id="replay-btn">Replay</button>
+                        <button id="download-btn">Download Video</button>
                     </div>
                     <div id="error-message" class="hidden"></div>
                 </div>
@@ -80,6 +71,7 @@
         </div>
     </div>
 
+    <script src="https://cdn.jsdelivr.net/npm/webm-writer-js@2.0.2/dist/webm-writer.js" defer></script>
     <script src="script.js"></script>
 <script defer src="https://static.cloudflareinsights.com/beacon.min.js/v8c78df7c7c0f484497ecbca7046644da1771523124516" integrity="sha512-8DS7rgIrAmghBFwoOTujcf6D9rXvH8xm8JQ1Ja01h9QX8EzXldiszufYa4IFfKdLUKTTrnSFXLDkUEOTrZQ8Qg==" data-cf-beacon='{"version":"2024.11.0","token":"4c6229722a6346bc8eb5cb0e5eae5d41","server_timing":{"name":{"cfCacheStatus":true,"cfEdge":true,"cfExtPri":true,"cfL4":true,"cfOrigin":true,"cfSpeedBrain":true},"location_startswith":null}}' crossorigin="anonymous"></script>
 </body>
