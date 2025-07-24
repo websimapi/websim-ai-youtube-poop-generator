@@ -327,13 +327,12 @@ async function generateVideoFile(ytp) {
     canvas.height = playerRect.height > 0 ? playerRect.height : 360;
     const ctx = canvas.getContext('2d');
 
-    // 2. Setup MediaRecorder
-    const chunks = [];
+    // 2. Setup video stream from canvas
     const videoStream = canvas.captureStream(30); // 30 FPS
 
     // 3. Setup Audio Stream
     const audioContext = new AudioContext();
-    let audioStream;
+    let finalStream;
 
     try {
         const concatenatedBuffer = await concatenateAudio(ytp.script, audioContext);
@@ -341,23 +340,29 @@ async function generateVideoFile(ytp) {
         if (concatenatedBuffer && concatenatedBuffer.length > 0) {
             const audioSource = audioContext.createBufferSource();
             audioSource.buffer = concatenatedBuffer;
+            
             const audioDestination = audioContext.createMediaStreamDestination();
             audioSource.connect(audioDestination);
-            audioStream = audioDestination.stream;
+            
+            // Combine video and audio tracks into one stream
+            const audioTracks = audioDestination.stream.getAudioTracks();
+            const videoTracks = videoStream.getVideoTracks();
+            finalStream = new MediaStream([...videoTracks, ...audioTracks]);
+
             audioSource.start();
+        } else {
+            // If there's no audio, use only the video stream
+            finalStream = videoStream;
         }
     } catch (error) {
         console.error("Audio processing failed:", error);
-        // We can continue to generate a silent video
+        // Fallback to a silent video
+        finalStream = videoStream;
     }
 
-
     // 4. Combine streams and start recording
-    const videoTracks = videoStream.getVideoTracks();
-    const audioTracks = audioStream ? audioStream.getAudioTracks() : [];
-    const combinedStream = new MediaStream([...videoTracks, ...audioTracks]);
-    
-    const recorder = new MediaRecorder(combinedStream, { mimeType: 'video/webm' });
+    const chunks = [];
+    const recorder = new MediaRecorder(finalStream, { mimeType: 'video/webm' });
     
     recorder.ondataavailable = e => {
         if (e.data.size > 0) chunks.push(e.data);
