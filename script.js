@@ -147,13 +147,16 @@ function loadImage(url) {
 
 /**
  * Renders the entire YTP scene by scene onto a canvas context for video capture.
+ * Now also plays audio live during rendering for MediaRecorder to capture.
  * @param {object} script The YTP script.
  * @param {CanvasRenderingContext2D} ctx The canvas context to draw on.
  * @param {number} width The canvas width.
  * @param {number} height The canvas height.
+ * @param {AudioContext} audioContext The audio context for audio playback.
+ * @param {AudioDestinationNode} audioDestination The audio destination for MediaRecorder.
  */
-async function renderYTPtoCanvas(script, ctx, width, height) {
-    console.log("Starting YTP render to canvas...");
+async function renderYTPtoCanvas(script, ctx, width, height, audioContext, audioDestination) {
+    console.log("Starting YTP render to canvas with live audio...");
     // 1. Preload all images for the entire YTP
     const imageCache = {};
     const imagePromises = [];
@@ -170,24 +173,28 @@ async function renderYTPtoCanvas(script, ctx, width, height) {
     await Promise.all(imagePromises);
     console.log("All images preloaded for canvas rendering.");
 
-    // 2. Animate scene by scene
+    // 2. Animate scene by scene with live audio playback
     const fps = 30;
     const frameDuration = 1000 / fps;
 
     for (const scene of script.scenes) {
+        console.log("Starting scene with elements:", scene.elements.length);
+        
         // Determine scene duration from its audio
         let sceneDurationMs = 0;
-        try {
-            const elementsWithAudio = scene.elements.filter(el => el.audio_url);
-            if (elementsWithAudio.length > 0) {
+        const elementsWithAudio = scene.elements.filter(el => el.audio_url);
+        if (elementsWithAudio.length > 0) {
+            try {
+                // Calculate total audio duration for this scene
                 const audioDurations = await Promise.all(elementsWithAudio.map(el => getAudioDuration(el.audio_url)));
                 sceneDurationMs = audioDurations.reduce((sum, duration) => sum + duration, 0);
-            } else {
-                sceneDurationMs = 3000; // Default 3 seconds for silent scenes
+                console.log(`Scene audio duration calculated: ${sceneDurationMs}ms from ${elementsWithAudio.length} audio clips`);
+            } catch (error) {
+                console.error("Could not determine scene duration from audio, defaulting to 3s.", error);
+                sceneDurationMs = 3000;
             }
-        } catch (error) {
-            console.error("Could not determine scene duration from audio, defaulting to 3s.", error);
-            sceneDurationMs = 3000;
+        } else {
+            sceneDurationMs = 3000; // Default 3 seconds for silent scenes
         }
 
         // Prepare elements for animation
@@ -202,8 +209,40 @@ async function renderYTPtoCanvas(script, ctx, width, height) {
         }));
         const background = imageCache[scene.background_url];
 
+        // Start playing audio for this scene
+        const audioPromises = [];
+        let audioStartTime = 0;
+        for (const element of elementsWithAudio) {
+            if (element.audio_url) {
+                console.log(`Scheduling audio playback for: "${element.dialogue}" at ${audioStartTime}ms`);
+                const audioPromise = new Promise((resolve) => {
+                    setTimeout(async () => {
+                        try {
+                            await playAudioThroughDestination(element.audio_url, audioContext, audioDestination);
+                            console.log(`Finished playing audio: "${element.dialogue}"`);
+                        } catch (error) {
+                            console.error(`Error playing audio for "${element.dialogue}":`, error);
+                        }
+                        resolve();
+                    }, audioStartTime);
+                });
+                audioPromises.push(audioPromise);
+                
+                // Add duration to start time for next audio
+                try {
+                    const duration = await getAudioDuration(element.audio_url);
+                    audioStartTime += duration;
+                } catch (error) {
+                    console.error("Error getting audio duration, using default:", error);
+                    audioStartTime += 2000; // Default 2 seconds
+                }
+            }
+        }
+
         // Render each frame of the scene
         const totalFrames = Math.ceil(sceneDurationMs / frameDuration);
+        console.log(`Rendering ${totalFrames} frames for scene duration ${sceneDurationMs}ms`);
+        
         for (let i = 0; i < totalFrames; i++) {
             const timeInScene = i * frameDuration;
 
@@ -261,8 +300,75 @@ async function renderYTPtoCanvas(script, ctx, width, height) {
             // Wait for next frame time
             await new Promise(resolve => setTimeout(resolve, frameDuration));
         }
+
+        // Wait for all audio in this scene to finish
+        await Promise.all(audioPromises);
+        console.log("Scene completed with all audio finished");
     }
-    console.log("Finished rendering YTP to canvas.");
+    console.log("Finished rendering YTP to canvas with live audio.");
+}
+
+/**
+ * Plays audio through the Web Audio API destination for MediaRecorder to capture.
+ * @param {string} url The audio URL.
+ * @param {AudioContext} audioContext The audio context.
+ * @param {AudioDestinationNode} audioDestination The destination node.
+ * @returns {Promise<void>}
+ */
+async function playAudioThroughDestination(url, audioContext, audioDestination) {
+    return new Promise(async (resolve, reject) => {
+        try {
+            console.log(`Attempting to play audio through destination: ${url}`);
+            
+            // Create an Audio element (this bypasses CORS for playback)
+            const audio = new Audio();
+            audio.crossOrigin = 'anonymous';
+            
+            // Set up event handlers
+            audio.onended = () => {
+                console.log(`Audio finished playing: ${url}`);
+                resolve();
+            };
+            
+            audio.onerror = (error) => {
+                console.error(`Audio playback error for ${url}:`, error);
+                resolve(); // Resolve anyway to continue
+            };
+            
+            audio.oncanplaythrough = () => {
+                try {
+                    console.log(`Audio can play through, starting playback: ${url}`);
+                    // Create a MediaElementAudioSourceNode and connect to destination
+                    const source = audioContext.createMediaElementSource(audio);
+                    source.connect(audioDestination);
+                    
+                    // Start playback
+                    audio.play().catch(playError => {
+                        console.error(`Error starting audio playback for ${url}:`, playError);
+                        resolve();
+                    });
+                } catch (sourceError) {
+                    console.error(`Error creating audio source for ${url}:`, sourceError);
+                    // Fallback: try direct playback without Web Audio API routing
+                    audio.play().catch(() => resolve());
+                }
+            };
+            
+            // Set timeout to prevent hanging
+            setTimeout(() => {
+                console.warn(`Audio playback timeout for ${url}`);
+                resolve();
+            }, 15000);
+            
+            // Start loading the audio
+            audio.src = url;
+            audio.load();
+            
+        } catch (error) {
+            console.error(`Critical error in playAudioThroughDestination for ${url}:`, error);
+            resolve();
+        }
+    });
 }
 
 
@@ -516,54 +622,42 @@ async function generateVideoFile(ytp) {
         
         console.log(`Canvas setup: ${canvas.width}x${canvas.height}`);
 
-        // 2. Setup MediaRecorder
-        const chunks = [];
-        const videoStream = canvas.captureStream(30); // 30 FPS
-        console.log("Canvas and video stream prepared.");
-
-        // 3. Setup Audio Stream with enhanced error handling
+        // 2. Setup Audio Context and Destination
         let audioContext;
+        let audioDestination;
         let audioStream = null;
-        let audioProcessingSuccess = false;
+        let audioSetupSuccess = false;
 
         try {
-            console.log("Attempting to create and process audio stream...");
+            console.log("Setting up audio context and destination...");
             audioContext = new (window.AudioContext || window.webkitAudioContext)();
             console.log(`AudioContext created: sampleRate=${audioContext.sampleRate}, state=${audioContext.state}`);
             
-            // Resume audio context if suspended (required in some browsers)
+            // Resume audio context if suspended
             if (audioContext.state === 'suspended') {
                 await audioContext.resume();
                 console.log("AudioContext resumed");
             }
             
-            const concatenatedBuffer = await concatenateAudio(ytp.script, audioContext);
+            // Create destination for capturing audio
+            audioDestination = audioContext.createMediaStreamDestination();
+            audioStream = audioDestination.stream;
+            console.log(`Audio destination created with ${audioStream.getAudioTracks().length} audio tracks`);
+            audioSetupSuccess = true;
             
-            if (concatenatedBuffer && concatenatedBuffer.length > 0) {
-                console.log(`Audio buffer created successfully: duration=${concatenatedBuffer.duration}s, channels=${concatenatedBuffer.numberOfChannels}`);
-                
-                const audioSource = audioContext.createBufferSource();
-                audioSource.buffer = concatenatedBuffer;
-                const audioDestination = audioContext.createMediaStreamDestination();
-                audioSource.connect(audioDestination);
-                audioStream = audioDestination.stream;
-                
-                console.log(`Audio stream created: ${audioStream.getAudioTracks().length} audio tracks`);
-                audioSource.start();
-                audioProcessingSuccess = true;
-                console.log("Audio source started successfully.");
-            } else {
-                console.log("No audio buffer was generated, video will be silent.");
-            }
         } catch (error) {
-            console.error("Audio processing failed with error:", error);
-            console.error("Error stack:", error.stack);
-            // We can continue to generate a silent video
+            console.error("Audio setup failed:", error);
+            console.log("Proceeding with video-only generation");
         }
+
+        // 3. Setup MediaRecorder
+        const chunks = [];
+        const videoStream = canvas.captureStream(30); // 30 FPS
+        console.log("Canvas and video stream prepared.");
 
         // 4. Combine streams and start recording
         const videoTracks = videoStream.getVideoTracks();
-        const audioTracks = audioStream ? audioStream.getAudioTracks() : [];
+        const audioTracks = audioSetupSuccess && audioStream ? audioStream.getAudioTracks() : [];
         console.log(`Combining streams: ${videoTracks.length} video track(s), ${audioTracks.length} audio track(s).`);
 
         const combinedStream = new MediaStream([...videoTracks, ...audioTracks]);
@@ -593,7 +687,7 @@ async function generateVideoFile(ytp) {
         const recorder = new MediaRecorder(combinedStream, { 
             mimeType: selectedMimeType,
             videoBitsPerSecond: 2500000, // 2.5 Mbps
-            audioBitsPerSecond: audioProcessingSuccess ? 128000 : undefined // 128 kbps if audio exists
+            audioBitsPerSecond: audioSetupSuccess ? 128000 : undefined // 128 kbps if audio exists
         });
         
         recorder.ondataavailable = e => {
@@ -628,11 +722,17 @@ async function generateVideoFile(ytp) {
             console.error("MediaRecorder error:", event.error);
         };
 
+        console.log("Starting MediaRecorder...");
         recorder.start(1000); // Collect data every second
         console.log("MediaRecorder started with options:", recorder.mimeType);
         
-        // 5. Render video content to canvas, which is being recorded
-        await renderYTPtoCanvas(ytp.script, ctx, canvas.width, canvas.height);
+        // 5. Render video content to canvas with live audio playback
+        if (audioSetupSuccess) {
+            await renderYTPtoCanvas(ytp.script, ctx, canvas.width, canvas.height, audioContext, audioDestination);
+        } else {
+            // Fallback to video-only rendering
+            await renderYTPtoCanvas(ytp.script, ctx, canvas.width, canvas.height, null, null);
+        }
         
         // 6. Stop recording and trigger download
         // Use a small timeout to ensure the last frame is captured
