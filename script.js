@@ -320,53 +320,124 @@ async function playAudioThroughDestination(url, audioContext, audioDestination) 
         try {
             console.log(`Attempting to play audio through destination: ${url}`);
             
-            // Create an Audio element (this bypasses CORS for playback)
-            const audio = new Audio();
-            audio.crossOrigin = 'anonymous';
-            
-            // Set up event handlers
-            audio.onended = () => {
-                console.log(`Audio finished playing: ${url}`);
-                resolve();
-            };
-            
-            audio.onerror = (error) => {
-                console.error(`Audio playback error for ${url}:`, error);
-                resolve(); // Resolve anyway to continue
-            };
-            
-            audio.oncanplaythrough = () => {
-                try {
-                    console.log(`Audio can play through, starting playback: ${url}`);
-                    // Create a MediaElementAudioSourceNode and connect to destination
-                    const source = audioContext.createMediaElementSource(audio);
-                    source.connect(audioDestination);
-                    
-                    // Start playback
-                    audio.play().catch(playError => {
-                        console.error(`Error starting audio playback for ${url}:`, playError);
-                        resolve();
-                    });
-                } catch (sourceError) {
-                    console.error(`Error creating audio source for ${url}:`, sourceError);
-                    // Fallback: try direct playback without Web Audio API routing
-                    audio.play().catch(() => resolve());
+            // Method 1: Try Web Audio API with fetch
+            try {
+                console.log(`Method 1: Fetching audio data for Web Audio API: ${url}`);
+                const response = await fetch(url, {
+                    mode: 'cors',
+                    headers: {
+                        'Accept': 'audio/*',
+                        'Cache-Control': 'no-cache'
+                    }
+                });
+                
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
                 }
+                
+                const arrayBuffer = await response.arrayBuffer();
+                console.log(`Successfully fetched ${arrayBuffer.byteLength} bytes of audio data`);
+                
+                const audioBuffer = await audioContext.decodeAudioData(arrayBuffer);
+                console.log(`Audio decoded successfully: ${audioBuffer.duration}s, ${audioBuffer.numberOfChannels} channels`);
+                
+                // Create buffer source and play through destination
+                const source = audioContext.createBufferSource();
+                source.buffer = audioBuffer;
+                source.connect(audioDestination);
+                
+                source.onended = () => {
+                    console.log(`Audio playback completed via Web Audio API: ${url}`);
+                    resolve();
+                };
+                
+                source.start(0);
+                console.log(`Started audio playback via Web Audio API: ${url}`);
+                return; // Success!
+                
+            } catch (webAudioError) {
+                console.warn(`Method 1 (Web Audio API) failed for ${url}:`, webAudioError);
+            }
+            
+            // Method 2: Try Audio element with MediaElementSource
+            try {
+                console.log(`Method 2: Using Audio element with MediaElementSource: ${url}`);
+                const audio = new Audio();
+                audio.crossOrigin = 'anonymous';
+                
+                await new Promise((audioResolve, audioReject) => {
+                    audio.oncanplaythrough = () => audioResolve();
+                    audio.onerror = (error) => audioReject(error);
+                    audio.onloadstart = () => console.log(`Audio element started loading: ${url}`);
+                    audio.onloadeddata = () => console.log(`Audio element loaded data: ${url}`);
+                    
+                    // Timeout to prevent hanging
+                    setTimeout(() => audioReject(new Error('Audio loading timeout')), 10000);
+                    
+                    audio.src = url;
+                    audio.load();
+                });
+                
+                console.log(`Audio element ready, creating MediaElementSource: ${url}`);
+                const source = audioContext.createMediaElementSource(audio);
+                
+                // Create gain node for volume control and connect to destination
+                const gainNode = audioContext.createGain();
+                gainNode.gain.value = 1.0;
+                source.connect(gainNode);
+                gainNode.connect(audioDestination);
+                
+                // Also connect to speakers so we can hear it during generation
+                gainNode.connect(audioContext.destination);
+                
+                await new Promise((playResolve) => {
+                    audio.onended = () => {
+                        console.log(`Audio element playback completed: ${url}`);
+                        playResolve();
+                    };
+                    
+                    audio.onerror = (error) => {
+                        console.error(`Audio element playback error: ${url}`, error);
+                        playResolve(); // Continue anyway
+                    };
+                    
+                    // Timeout safety net
+                    setTimeout(() => {
+                        console.warn(`Audio playback timeout, forcing completion: ${url}`);
+                        playResolve();
+                    }, 15000);
+                    
+                    audio.play().catch(playError => {
+                        console.error(`Error starting audio element playback: ${url}`, playError);
+                        playResolve();
+                    });
+                });
+                
+                console.log(`Method 2 completed successfully: ${url}`);
+                resolve();
+                return;
+                
+            } catch (elementError) {
+                console.warn(`Method 2 (Audio element) failed for ${url}:`, elementError);
+            }
+            
+            // Method 3: Create silence as fallback
+            console.log(`All audio methods failed, creating silent placeholder: ${url}`);
+            const silentBuffer = audioContext.createBuffer(1, audioContext.sampleRate * 2, audioContext.sampleRate); // 2 seconds of silence
+            const source = audioContext.createBufferSource();
+            source.buffer = silentBuffer;
+            source.connect(audioDestination);
+            
+            source.onended = () => {
+                console.log(`Silent placeholder completed: ${url}`);
+                resolve();
             };
             
-            // Set timeout to prevent hanging
-            setTimeout(() => {
-                console.warn(`Audio playback timeout for ${url}`);
-                resolve();
-            }, 15000);
-            
-            // Start loading the audio
-            audio.src = url;
-            audio.load();
+            source.start(0);
             
         } catch (error) {
             console.error(`Critical error in playAudioThroughDestination for ${url}:`, error);
-            resolve();
+            resolve(); // Always resolve to continue video generation
         }
     });
 }
@@ -622,15 +693,20 @@ async function generateVideoFile(ytp) {
         
         console.log(`Canvas setup: ${canvas.width}x${canvas.height}`);
 
-        // 2. Setup Audio Context and Destination
+        // 2. Setup Audio Context and Destination with enhanced configuration
         let audioContext;
         let audioDestination;
         let audioStream = null;
         let audioSetupSuccess = false;
 
         try {
-            console.log("Setting up audio context and destination...");
-            audioContext = new (window.AudioContext || window.webkitAudioContext)();
+            console.log("Setting up enhanced audio context and destination...");
+            
+            // Create audio context with specific sample rate for better compatibility
+            audioContext = new (window.AudioContext || window.webkitAudioContext)({
+                sampleRate: 44100,
+                latencyHint: 'interactive'
+            });
             console.log(`AudioContext created: sampleRate=${audioContext.sampleRate}, state=${audioContext.state}`);
             
             // Resume audio context if suspended
@@ -639,23 +715,42 @@ async function generateVideoFile(ytp) {
                 console.log("AudioContext resumed");
             }
             
+            // Create a master gain node for better audio control
+            const masterGain = audioContext.createGain();
+            masterGain.gain.value = 1.0;
+            
             // Create destination for capturing audio
             audioDestination = audioContext.createMediaStreamDestination();
+            masterGain.connect(audioDestination);
+            
+            // Also connect to speakers for monitoring
+            masterGain.connect(audioContext.destination);
+            
             audioStream = audioDestination.stream;
-            console.log(`Audio destination created with ${audioStream.getAudioTracks().length} audio tracks`);
+            console.log(`Enhanced audio destination created with ${audioStream.getAudioTracks().length} audio tracks`);
+            
+            // Verify audio track properties
+            const audioTracks = audioStream.getAudioTracks();
+            if (audioTracks.length > 0) {
+                const track = audioTracks[0];
+                console.log(`Audio track details: enabled=${track.enabled}, readyState=${track.readyState}, kind=${track.kind}`);
+                const settings = track.getSettings();
+                console.log(`Audio track settings:`, settings);
+            }
+            
             audioSetupSuccess = true;
             
         } catch (error) {
-            console.error("Audio setup failed:", error);
+            console.error("Enhanced audio setup failed:", error);
             console.log("Proceeding with video-only generation");
         }
 
-        // 3. Setup MediaRecorder
+        // 3. Setup MediaRecorder with enhanced options
         const chunks = [];
         const videoStream = canvas.captureStream(30); // 30 FPS
         console.log("Canvas and video stream prepared.");
 
-        // 4. Combine streams and start recording
+        // 4. Combine streams and start recording with better configuration
         const videoTracks = videoStream.getVideoTracks();
         const audioTracks = audioSetupSuccess && audioStream ? audioStream.getAudioTracks() : [];
         console.log(`Combining streams: ${videoTracks.length} video track(s), ${audioTracks.length} audio track(s).`);
@@ -663,10 +758,20 @@ async function generateVideoFile(ytp) {
         const combinedStream = new MediaStream([...videoTracks, ...audioTracks]);
         console.log(`Combined stream created with ${combinedStream.getTracks().length} total tracks`);
         
-        // Check MediaRecorder support with different codecs
+        // Log detailed track information
+        combinedStream.getTracks().forEach((track, index) => {
+            console.log(`Track ${index}: kind=${track.kind}, enabled=${track.enabled}, readyState=${track.readyState}`);
+            if (track.kind === 'audio') {
+                const settings = track.getSettings();
+                console.log(`Audio track ${index} settings:`, settings);
+            }
+        });
+        
+        // Enhanced MediaRecorder configuration
         const mimeTypes = [
             'video/webm; codecs=vp8,opus',
             'video/webm; codecs=vp9,opus', 
+            'video/webm; codecs=h264,aac',
             'video/webm; codecs=vp8',
             'video/webm'
         ];
@@ -684,23 +789,31 @@ async function generateVideoFile(ytp) {
             throw new Error("No supported MIME type found for MediaRecorder");
         }
         
-        const recorder = new MediaRecorder(combinedStream, { 
+        const recorderOptions = { 
             mimeType: selectedMimeType,
             videoBitsPerSecond: 2500000, // 2.5 Mbps
-            audioBitsPerSecond: audioSetupSuccess ? 128000 : undefined // 128 kbps if audio exists
-        });
+        };
+        
+        // Only add audio bitrate if we have audio
+        if (audioSetupSuccess && audioTracks.length > 0) {
+            recorderOptions.audioBitsPerSecond = 128000; // 128 kbps
+        }
+        
+        console.log("MediaRecorder options:", recorderOptions);
+        
+        const recorder = new MediaRecorder(combinedStream, recorderOptions);
         
         recorder.ondataavailable = e => {
             if (e.data.size > 0) {
                 chunks.push(e.data);
-                console.log(`Data chunk received: ${e.data.size} bytes`);
+                console.log(`Data chunk received: ${e.data.size} bytes, type: ${e.data.type}`);
             }
         };
 
         recorder.onstop = () => {
             console.log("MediaRecorder stopped. Creating blob...");
-            const blob = new Blob(chunks, { type: 'video/webm' });
-            console.log(`Final blob created: ${blob.size} bytes`);
+            const blob = new Blob(chunks, { type: selectedMimeType });
+            console.log(`Final blob created: ${blob.size} bytes, type: ${blob.type}`);
             
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
@@ -711,9 +824,14 @@ async function generateVideoFile(ytp) {
             a.click();
             URL.revokeObjectURL(url);
             a.remove();
-            if (audioContext) {
-                audioContext.close();
-                console.log("AudioContext closed");
+            
+            // Cleanup audio context
+            if (audioContext && audioContext.state !== 'closed') {
+                audioContext.close().then(() => {
+                    console.log("AudioContext closed successfully");
+                }).catch(err => {
+                    console.error("Error closing AudioContext:", err);
+                });
             }
             console.log("Download triggered and resources cleaned up.");
         };
@@ -722,24 +840,32 @@ async function generateVideoFile(ytp) {
             console.error("MediaRecorder error:", event.error);
         };
 
+        recorder.onstart = () => {
+            console.log("MediaRecorder started successfully");
+        };
+
         console.log("Starting MediaRecorder...");
-        recorder.start(1000); // Collect data every second
+        recorder.start(100); // Collect data every 100ms for smoother recording
         console.log("MediaRecorder started with options:", recorder.mimeType);
         
-        // 5. Render video content to canvas with live audio playback
+        // 5. Render video content to canvas with enhanced audio playback
         if (audioSetupSuccess) {
+            console.log("Starting render with audio...");
             await renderYTPtoCanvas(ytp.script, ctx, canvas.width, canvas.height, audioContext, audioDestination);
         } else {
-            // Fallback to video-only rendering
+            console.log("Starting render without audio (fallback)...");
             await renderYTPtoCanvas(ytp.script, ctx, canvas.width, canvas.height, null, null);
         }
         
         // 6. Stop recording and trigger download
-        // Use a small timeout to ensure the last frame is captured
-        setTimeout(() => {
-            console.log("Stopping MediaRecorder...");
-            recorder.stop();
-        }, 500);
+        console.log("Stopping MediaRecorder after render completion...");
+        recorder.stop();
+        
+        // Stop all tracks to free resources
+        combinedStream.getTracks().forEach(track => {
+            track.stop();
+            console.log(`Stopped track: ${track.kind}`);
+        });
         
     } catch (error) {
         console.error("Video generation failed:", error);
