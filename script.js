@@ -5,10 +5,6 @@ const loadingStatus = document.getElementById('loading-status');
 const playerContainer = document.getElementById('player-container');
 const stage = document.getElementById('stage');
 const errorMessage = document.getElementById('error-message');
-const videoPlayer = document.getElementById('video-player');
-const postGenerationActions = document.getElementById('post-generation-actions');
-const replayBtn = document.getElementById('replay-btn');
-const downloadBtn = document.getElementById('download-btn');
 
 // --- New elements for gallery and view switching ---
 const showGeneratorBtn = document.getElementById('show-generator-btn');
@@ -111,6 +107,255 @@ const YTP_SCRIPT_SCHEMA = {
 };
 
 
+// --- Video Generation ---
+
+/**
+ * Gets the duration of an audio file in milliseconds.
+ * @param {string} url The URL of the audio file.
+ * @returns {Promise<number>}
+ */
+function getAudioDuration(url) {
+    return new Promise((resolve) => {
+        if (!url) return resolve(0);
+        const audio = new Audio(url);
+        audio.onloadedmetadata = () => {
+            resolve(audio.duration * 1000); // return in ms
+        };
+        audio.onerror = () => resolve(3000); // Default to 3s on error
+    });
+}
+
+/**
+ * Preloads an image and returns an Image element.
+ * @param {string} url URL of the image.
+ * @returns {Promise<HTMLImageElement>}
+ */
+function loadImage(url) {
+    return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.crossOrigin = 'Anonymous'; // Required for canvas tainting rules
+        img.onload = () => resolve(img);
+        img.onerror = (err) => reject(new Error(`Failed to load image: ${url}`));
+        img.src = url;
+    });
+}
+
+
+/**
+ * Renders the entire YTP scene by scene onto a canvas context for video capture.
+ * @param {object} script The YTP script.
+ * @param {CanvasRenderingContext2D} ctx The canvas context to draw on.
+ * @param {number} width The canvas width.
+ * @param {number} height The canvas height.
+ */
+async function renderYTPtoCanvas(script, ctx, width, height) {
+    // 1. Preload all images for the entire YTP
+    const imageCache = {};
+    const imagePromises = [];
+    script.scenes.forEach(scene => {
+        imagePromises.push(loadImage(scene.background_url).then(img => imageCache[scene.background_url] = img));
+        scene.elements.forEach(element => {
+            if (element.asset_url) {
+                imagePromises.push(loadImage(element.asset_url).then(img => imageCache[element.asset_url] = img));
+            }
+        });
+    });
+    await Promise.all(imagePromises);
+
+    // 2. Animate scene by scene
+    const fps = 30;
+    const frameDuration = 1000 / fps;
+
+    for (const scene of script.scenes) {
+        // Determine scene duration from its audio
+        let sceneDurationMs = 0;
+        const elementsWithAudio = scene.elements.filter(el => el.audio_url);
+        if (elementsWithAudio.length > 0) {
+            const audioDurations = await Promise.all(elementsWithAudio.map(el => getAudioDuration(el.audio_url)));
+            sceneDurationMs = audioDurations.reduce((sum, duration) => sum + duration, 0);
+        } else {
+            sceneDurationMs = 3000; // Default 3 seconds for silent scenes
+        }
+
+        // Prepare elements for animation
+        const sceneElements = scene.elements.map(el => ({
+            ...el,
+            img: imageCache[el.asset_url],
+            // For bounce animation state
+            x: el.position.x / 100 * width,
+            y: el.position.y / 100 * height,
+            vx: (Math.random() - 0.5) * 8, // pixels per frame
+            vy: (Math.random() - 0.5) * 8,
+        }));
+        const background = imageCache[scene.background_url];
+
+        // Render each frame of the scene
+        const totalFrames = Math.ceil(sceneDurationMs / frameDuration);
+        for (let i = 0; i < totalFrames; i++) {
+            const timeInScene = i * frameDuration;
+
+            // Clear canvas and draw background
+            ctx.clearRect(0, 0, width, height);
+            if (background) {
+                ctx.drawImage(background, 0, 0, width, height);
+            }
+
+            // Draw each element
+            sceneElements.forEach(element => {
+                if (!element.img) return; // Skip if image failed to load
+                ctx.save();
+                
+                const imgWidth = (element.size / 100) * width;
+                const imgHeight = (imgWidth / element.img.width) * element.img.height;
+                let x = element.position.x / 100 * width;
+                let y = element.position.y / 100 * height;
+
+                // Handle animations
+                const animationDuration = 1000; // 1s for most animations
+                const progress = Math.min(timeInScene / animationDuration, 1);
+
+                switch (element.animation) {
+                    case 'shake':
+                        ctx.translate((Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8);
+                        break;
+                    case 'zoom-in':
+                        const scale = 1 + progress * 2; // Zoom from 1x to 3x
+                        ctx.translate(x, y);
+                        ctx.scale(scale, scale);
+                        ctx.translate(-x, -y);
+                        break;
+                    case 'slide-in-left':
+                        const startX = -imgWidth;
+                        const endX = x;
+                        x = startX + (endX - startX) * progress;
+                        break;
+                    case 'bounce':
+                        element.x += element.vx;
+                        element.y += element.vy;
+                        if (element.x - imgWidth / 2 < 0) { element.x = imgWidth / 2; element.vx *= -1; }
+                        if (element.x + imgWidth / 2 > width) { element.x = width - imgWidth / 2; element.vx *= -1; }
+                        if (element.y - imgHeight / 2 < 0) { element.y = imgHeight / 2; element.vy *= -1; }
+                        if (element.y + imgHeight / 2 > height) { element.y = height - imgHeight / 2; element.vy *= -1; }
+                        x = element.x;
+                        y = element.y;
+                        break;
+                }
+                
+                ctx.drawImage(element.img, x - imgWidth / 2, y - imgHeight / 2, imgWidth, imgHeight);
+                ctx.restore();
+            });
+
+            // Wait for next frame time
+            await new Promise(resolve => setTimeout(resolve, frameDuration));
+        }
+    }
+}
+
+
+/**
+ * Creates a single audio track by concatenating all dialogue from the script.
+ * @param {object} script The YTP script.
+ * @param {AudioContext} audioContext The audio context to use.
+ * @returns {Promise<AudioBuffer>} The concatenated audio buffer.
+ */
+async function concatenateAudio(script, audioContext) {
+    const sceneDurations = await Promise.all(
+        script.scenes.map(async (scene) => {
+            const elementsWithAudio = scene.elements.filter(el => el.audio_url);
+            if (elementsWithAudio.length > 0) {
+                const durations = await Promise.all(elementsWithAudio.map(el => getAudioDuration(el.audio_url) / 1000));
+                return durations.reduce((a, b) => a + b, 0);
+            }
+            return 3; // 3 seconds for scenes without audio
+        })
+    );
+    
+    const totalDuration = sceneDurations.reduce((a, b) => a + b, 0);
+    const outputBuffer = audioContext.createBuffer(1, Math.ceil(audioContext.sampleRate * totalDuration), audioContext.sampleRate);
+    
+    let currentTime = 0;
+    for (let i = 0; i < script.scenes.length; i++) {
+        const scene = script.scenes[i];
+        const elementsWithAudio = scene.elements.filter(el => el.audio_url);
+        
+        let timeInScene = 0;
+        for (const element of elementsWithAudio) {
+            const response = await fetch(element.audio_url);
+            const arrayBuffer = await response.arrayBuffer();
+            const audioBuffer = await audioContext.decodeAudioData(arrayBuffer.slice(0)); // copy buffer
+
+            outputBuffer.getChannelData(0).set(audioBuffer.getChannelData(0), Math.ceil((currentTime + timeInScene) * audioContext.sampleRate));
+            timeInScene += audioBuffer.duration;
+        }
+        currentTime += sceneDurations[i];
+    }
+    
+    return outputBuffer;
+}
+
+
+/**
+ * Generates a downloadable WebM video file from a YTP script.
+ * @param {object} ytp The full YTP record from the database.
+ */
+async function generateVideoFile(ytp) {
+    // 1. Setup Canvas for rendering
+    const canvas = document.createElement('canvas');
+    // Ensure player container is not hidden to get its dimensions
+    const wasHidden = playerContainer.classList.contains('hidden');
+    playerContainer.classList.remove('hidden');
+    const playerRect = playerContainer.getBoundingClientRect();
+    if(wasHidden) playerContainer.classList.add('hidden');
+
+    canvas.width = playerRect.width > 0 ? playerRect.width : 640;
+    canvas.height = playerRect.height > 0 ? playerRect.height : 360;
+    const ctx = canvas.getContext('2d');
+
+    // 2. Setup MediaRecorder
+    const chunks = [];
+    const videoStream = canvas.captureStream(30); // 30 FPS
+
+    // 3. Setup Audio Stream
+    const audioContext = new AudioContext();
+    const concatenatedBuffer = await concatenateAudio(ytp.script, audioContext);
+    const audioSource = audioContext.createBufferSource();
+    audioSource.buffer = concatenatedBuffer;
+    const audioDestination = audioContext.createMediaStreamDestination();
+    audioSource.connect(audioDestination);
+    const audioStream = audioDestination.stream;
+
+    // 4. Combine streams and start recording
+    const combinedStream = new MediaStream([...videoStream.getVideoTracks(), ...audioStream.getAudioTracks()]);
+    const recorder = new MediaRecorder(combinedStream, { mimeType: 'video/webm' });
+    
+    recorder.ondataavailable = e => {
+        if (e.data.size > 0) chunks.push(e.data);
+    };
+
+    recorder.onstop = () => {
+        const blob = new Blob(chunks, { type: 'video/webm' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${(ytp.prompt || 'ytp').slice(0, 20).replace(/[^a-z0-9]/gi, '_')}.webm`;
+        document.body.appendChild(a);
+        a.click();
+        URL.revokeObjectURL(url);
+        a.remove();
+        audioContext.close();
+    };
+
+    recorder.start();
+    audioSource.start();
+    
+    // 5. Render video content to canvas, which is being recorded
+    await renderYTPtoCanvas(ytp.script, ctx, canvas.width, canvas.height);
+    
+    // 6. Stop recording and trigger download
+    recorder.stop();
+}
+
+
 generateBtn.addEventListener('click', async () => {
     const userPrompt = promptInput.value;
     if (!userPrompt) {
@@ -122,9 +367,6 @@ generateBtn.addEventListener('click', async () => {
     setLoading(true, '1. Creating a bizarre script...');
     hideError();
     playerContainer.classList.add('hidden');
-    videoPlayer.style.display = 'none';
-    stage.style.display = 'block';
-    postGenerationActions.classList.add('hidden');
     
     try {
         // --- Step 1: Generate Script ---
@@ -138,38 +380,20 @@ generateBtn.addEventListener('click', async () => {
         setLoading(true, '2. Generating images and audio...');
         const populatedScript = await generateAssets(script, characterInfo);
 
-        // --- Step 3: Record YTP as a video ---
-        setLoading(true, '3. Recording video... (this can take a moment)');
-        const videoBlob = await recordYTP(populatedScript);
-        const videoUrl = await websim.upload(videoBlob);
-
         // --- Step 4: Save to Database ---
-        setLoading(true, '4. Saving masterpiece to the archives...');
+        setLoading(true, '3. Saving masterpiece to the archives...');
         if (populatedScript.scenes && populatedScript.scenes.length > 0) {
-            await room.collection('ytp_v2').create({
+            await room.collection('ytp_v1').create({
                 prompt: userPrompt,
                 script: populatedScript,
                 thumbnail_url: populatedScript.scenes[0].background_url,
-                video_url: videoUrl,
             });
         }
 
         // --- Step 5: Play YTP ---
         setLoading(false);
         playerContainer.classList.remove('hidden');
-        await playYTP({ video_url: videoUrl });
-
-        // --- Show post-generation actions ---
-        postGenerationActions.classList.remove('hidden');
-        replayBtn.onclick = () => playYTP({ video_url: videoUrl });
-        downloadBtn.onclick = () => {
-            const a = document.createElement('a');
-            a.href = videoUrl;
-            a.download = `ytp_${userPrompt.substring(0, 20)}.webm`;
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-        };
+        await playYTP(populatedScript);
 
     } catch (error) {
         console.error("YTP Generation Failed:", error);
@@ -195,6 +419,8 @@ function switchView(viewName) {
         galleryView.classList.remove('hidden');
         showGeneratorBtn.classList.remove('active');
         showGalleryBtn.classList.add('active');
+        // Refresh gallery data when switching to it
+        renderGallery(room.collection('ytp_v1').getList());
     }
 }
 
@@ -203,7 +429,6 @@ function setLoading(isLoading, statusText = '') {
     if (isLoading) {
         loadingIndicator.classList.remove('hidden');
         loadingStatus.textContent = statusText;
-        postGenerationActions.classList.add('hidden');
     } else {
         loadingIndicator.classList.add('hidden');
     }
@@ -268,174 +493,148 @@ async function generateAssets(script, characterInfo) {
     return script;
 }
 
-async function playYTP(ytp) {
-    stage.innerHTML = '';
-    stage.style.display = 'none';
-    videoPlayer.style.display = 'block';
+async function playYTP(script) {
+    stage.innerHTML = ''; // Clear previous YTP
 
+    // Make sure player is visible
     playerContainer.classList.remove('hidden');
     hideError();
-    setLoading(true, 'Loading video...');
+    setLoading(true, 'Playing YTP...');
+    
+    let animationFrameId = null; // To control the animation loop
 
-    videoPlayer.src = ytp.video_url;
-    videoPlayer.oncanplay = () => {
-        setLoading(false);
-        videoPlayer.play();
-    };
-    videoPlayer.onerror = () => {
-        showError("Could not load video file.");
-        setLoading(false);
-    };
+    for (const scene of script.scenes) {
+        // Set background
+        stage.style.backgroundImage = `url(${scene.background_url})`;
+
+        const sceneElements = [];
+        const bouncingElements = [];
+
+        // Add all visual elements to the stage first
+        for (const element of scene.elements) {
+            const img = document.createElement('img');
+            img.src = element.asset_url;
+            img.classList.add('scene-asset');
+            img.style.left = `${element.position.x}%`;
+            img.style.top = `${element.position.y}%`;
+            img.style.width = `${element.size || 25}%`; // Default size if not provided
+            
+            if (element.animation && element.animation !== 'none') {
+                 if (element.animation === 'bounce') {
+                    // Prepare for JS-based animation
+                    bouncingElements.push({
+                        el: img,
+                        x: element.position.x,
+                        y: element.position.y,
+                        // Assign a random initial velocity
+                        vx: (Math.random() - 0.5) * 0.4, // Velocity in % per frame
+                        vy: (Math.random() - 0.5) * 0.4
+                    });
+                } else {
+                    // Use existing CSS animation
+                    img.classList.add(element.animation);
+                }
+            }
+            
+            stage.appendChild(img);
+            sceneElements.push(img);
+        }
+
+        // Start animation loop for bouncing elements
+        if (bouncingElements.length > 0) {
+            let lastTime = 0;
+            const animateBounce = (timestamp) => {
+                if (!lastTime) lastTime = timestamp;
+                const deltaTime = timestamp - lastTime;
+                lastTime = timestamp;
+
+                // Move each bouncing element
+                bouncingElements.forEach(item => {
+                    const rect = item.el.getBoundingClientRect();
+                    const parentRect = stage.getBoundingClientRect();
+                    
+                    // Update position
+                    item.x += item.vx * (deltaTime / 16); // Normalize velocity to ~60fps
+                    item.y += item.vy * (deltaTime / 16);
+
+                    // Bounce off walls
+                    // rect width/height in % of parent
+                    const elWidthPercent = (rect.width / parentRect.width) * 100;
+                    const elHeightPercent = (rect.height / parentRect.height) * 100;
+                    
+                    if (item.x - elWidthPercent / 2 < 0) {
+                        item.x = elWidthPercent / 2;
+                        item.vx *= -1;
+                    }
+                    if (item.x + elWidthPercent / 2 > 100) {
+                        item.x = 100 - elWidthPercent / 2;
+                        item.vx *= -1;
+                    }
+                    if (item.y - elHeightPercent / 2 < 0) {
+                        item.y = elHeightPercent / 2;
+                        item.vy *= -1;
+                    }
+                    if (item.y + elHeightPercent / 2 > 100) {
+                        item.y = 100 - elHeightPercent / 2;
+                        item.vy *= -1;
+                    }
+
+                    item.el.style.left = `${item.x}%`;
+                    item.el.style.top = `${item.y}%`;
+                });
+                
+                animationFrameId = requestAnimationFrame(animateBounce);
+            };
+            animationFrameId = requestAnimationFrame(animateBounce);
+        }
+
+        // Now, play audio for each element sequentially
+        const elementsWithAudio = scene.elements.filter(el => el.audio_url);
+        if (elementsWithAudio.length > 0) {
+            for (const element of elementsWithAudio) {
+                 await playAudioAndWait(element.audio_url);
+            }
+        } else {
+            // If there's no audio in the scene, just wait for a fixed duration
+            await new Promise(resolve => setTimeout(resolve, 3000));
+        }
+
+        // Stop the animation loop for the next scene
+        if (animationFrameId) {
+            cancelAnimationFrame(animationFrameId);
+            animationFrameId = null;
+        }
+
+        // Clear stage for next scene
+        sceneElements.forEach(el => el.remove());
+    }
+    
+    // Final scene clear
+    stage.innerHTML = '';
+    stage.style.backgroundImage = 'none';
+    setLoading(true, 'YTP Finished!');
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    setLoading(false);
+    playerContainer.classList.add('hidden');
 }
 
 /**
- * A helper class to manage the state and drawing of an animated element
- * for the video recording process.
+ * Plays an audio file and returns a promise that resolves when the audio has finished playing.
+ * @param {string} url The URL of the audio file to play.
+ * @returns {Promise<void>}
  */
-class ElementAnimator {
-    constructor(element, image, bounds) {
-        this.element = element;
-        this.image = image;
-        this.bounds = bounds; // { width, height } of the canvas
-
-        // Convert percentage-based position and size to pixel values
-        this.w = (element.size / 100) * this.bounds.width;
-        this.h = this.image ? (this.w / this.image.width) * this.image.height : this.w;
-        this.x = (element.position.x / 100) * this.bounds.width;
-        this.y = (element.position.y / 100) * this.bounds.height;
-
-        // Animation state
-        this.dx = 5; // Horizontal velocity for bounce
-        this.dy = 5; // Vertical velocity for bounce
-    }
-
-    updateAndDraw(ctx, timestamp) {
-        if (!this.image) return;
-
-        ctx.save();
-        
-        // Handle animations that modify position over time
-        if (this.element.animation === 'bounce') {
-            this.x += this.dx;
-            this.y += this.dy;
-
-            // Bounce off edges
-            if (this.x - this.w / 2 < 0 || this.x + this.w / 2 > this.bounds.width) this.dx *= -1;
-            if (this.y - this.h / 2 < 0 || this.y + this.h / 2 > this.bounds.height) this.dy *= -1;
+function playAudioAndWait(url) {
+    return new Promise((resolve) => {
+        if (!url) {
+            resolve();
+            return;
         }
-
-        let drawX = this.x;
-        let drawY = this.y;
-
-        // Handle animations that are frame-based (like shake)
-        if (this.element.animation === 'shake') {
-            const shakeAmount = 10;
-            drawX += (Math.random() - 0.5) * shakeAmount;
-            drawY += (Math.random() - 0.5) * shakeAmount;
-        }
-        
-        ctx.translate(drawX, drawY);
-
-        // Draw the image centered on its x/y coordinates
-        ctx.drawImage(this.image, -this.w / 2, -this.h / 2, this.w, this.h);
-        
-        ctx.restore();
-    }
-}
-
-
-async function recordYTP(script) {
-    const FRAME_RATE = 30;
-    const DURATION_PER_SCENE_WITHOUT_AUDIO = 3; // seconds
-    const VIDEO_WIDTH = 1280;
-    const VIDEO_HEIGHT = 720;
-
-    const canvas = document.createElement('canvas');
-    canvas.width = VIDEO_WIDTH;
-    canvas.height = VIDEO_HEIGHT;
-    const ctx = canvas.getContext('2d');
-
-    const writer = new WebMWriter({
-        quality: 0.95,
-        frameRate: FRAME_RATE,
+        const audio = new Audio(url);
+        audio.onended = () => resolve();
+        // Resolve on error to prevent the entire YTP from getting stuck
+        audio.onerror = () => resolve(); 
+        audio.play().catch(() => resolve()); // Also resolve if play() is interrupted or fails
     });
-
-    const loadImage = (src) => new Promise((resolve, reject) => {
-        if (!src) return resolve(null);
-        const img = new Image();
-        img.crossOrigin = 'anonymous';
-        img.onload = () => resolve(img);
-        img.onerror = (e) => {
-            console.error(`Failed to load image: ${src}`, e);
-            resolve(null); // Resolve with null to not break the whole process
-        };
-        img.src = src;
-    });
-
-    const getAudioDuration = (url) => new Promise((resolve) => {
-        if (!url) return resolve(0);
-        const audio = new Audio();
-        audio.src = url;
-        audio.addEventListener('loadedmetadata', () => resolve(audio.duration));
-        audio.addEventListener('error', () => resolve(0));
-    });
-
-    for (const scene of script.scenes) {
-        ctx.fillStyle = 'black';
-        ctx.fillRect(0, 0, VIDEO_WIDTH, VIDEO_HEIGHT);
-
-        const backgroundImage = await loadImage(scene.background_url);
-        const elementImages = await Promise.all(
-            scene.elements.map(el => loadImage(el.asset_url))
-        );
-
-        let sceneDuration = 0;
-        const audioDurations = await Promise.all(scene.elements.map((el, i) => getAudioDuration(el.audio_url)));
-        sceneDuration = audioDurations.reduce((sum, duration) => sum + duration, 0);
-
-        if (sceneDuration === 0) {
-            sceneDuration = DURATION_PER_SCENE_WITHOUT_AUDIO;
-        }
-
-        const animators = scene.elements.map((element, index) => {
-            return new ElementAnimator(element, elementImages[index], {
-                width: VIDEO_WIDTH,
-                height: VIDEO_HEIGHT
-            });
-        });
-
-        const totalFrames = Math.round(sceneDuration * FRAME_RATE);
-        for (let i = 0; i < totalFrames; i++) {
-            const timestamp = i / FRAME_RATE;
-
-            // Clear canvas
-            ctx.fillStyle = 'black';
-            ctx.fillRect(0, 0, VIDEO_WIDTH, VIDEO_HEIGHT);
-
-            // Draw background
-            if (backgroundImage) {
-                ctx.drawImage(backgroundImage, 0, 0, VIDEO_WIDTH, VIDEO_HEIGHT);
-            }
-
-            // Update and draw each element
-            animators.forEach(animator => {
-                if(animator.image) { // Don't try to draw if image failed to load
-                    animator.updateAndDraw(ctx, timestamp);
-                }
-            });
-
-            // Add frame to writer
-            writer.addFrame(canvas);
-            
-            // A small delay to allow the event loop to breathe
-            if (i % 10 === 0) {
-                await new Promise(resolve => setTimeout(resolve, 0));
-            }
-        }
-    }
-
-    const blob = await writer.complete();
-    return new File([blob], "ytp.webm", { type: "video/webm" });
 }
 
 
@@ -451,8 +650,6 @@ function renderGallery(ytps) {
     const reversedYtps = [...ytps].reverse();
 
     reversedYtps.forEach(ytp => {
-        if (!ytp.script || !ytp.thumbnail_url || !ytp.video_url) return; // Skip incomplete records
-
         const card = document.createElement('div');
         card.className = 'gallery-card';
         
@@ -473,27 +670,44 @@ function renderGallery(ytps) {
         author.innerHTML = `<img src="https://images.websim.com/avatar/${ytp.username}" class="avatar"> by ${ytp.username}`;
 
         const buttonGroup = document.createElement('div');
-        buttonGroup.className = 'gallery-buttons';
+        buttonGroup.className = 'button-group';
 
         const replayButton = document.createElement('button');
         replayButton.textContent = 'Replay';
-        replayButton.className = 'replay-btn';
+        replayButton.className = 'card-btn replay-btn';
         replayButton.onclick = async () => {
-            await playYTP(ytp);
-        };
-
-        const downloadButton = document.createElement('button');
-        downloadButton.textContent = 'Download';
-        downloadButton.className = 'download-btn-gallery';
-        downloadButton.onclick = () => {
-            const a = document.createElement('a');
-            a.href = ytp.video_url;
-            a.download = `ytp_${ytp.prompt.substring(0, 20)}.webm`;
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
+            // Switch to generator view to show the player
+            switchView('generator');
+            await playYTP(ytp.script);
         };
         
+        const downloadButton = document.createElement('button');
+        downloadButton.textContent = 'Download';
+        downloadButton.className = 'card-btn download-btn';
+        downloadButton.onclick = async (e) => {
+            const btn = e.target;
+            const originalText = btn.textContent;
+            btn.disabled = true;
+            btn.textContent = 'Generating...';
+            // Switch to generator view to show a coherent loading state
+            switchView('generator');
+            setLoading(true, `Preparing video for "${ytp.prompt.slice(0,30)}..."`);
+            playerContainer.classList.add('hidden');
+            hideError();
+            try {
+                await generateVideoFile(ytp);
+            } catch (err) {
+                console.error("Video generation failed", err);
+                showError(`Failed to generate video: ${err.message}`);
+            } finally {
+                setLoading(false);
+                btn.disabled = false;
+                btn.textContent = originalText;
+                // Switch back to gallery after download attempt
+                switchView('gallery');
+            }
+        };
+
         buttonGroup.append(replayButton, downloadButton);
         info.append(prompt, author, buttonGroup);
         card.append(thumbnail, info);
@@ -573,12 +787,5 @@ charCountInput.addEventListener('input', updateCharacterCards);
 // Initial setup
 document.addEventListener('DOMContentLoaded', () => {
     updateCharacterCards();
-    room.collection('ytp_v2').subscribe(renderGallery);
-    room.collection('ytp_v1').subscribe(oldYtps => {
-         // This is to render old records if needed, you might not want this.
-        const currentYtps = room.collection('ytp_v2').getList();
-        if(currentYtps.length === 0 && oldYtps.length > 0) {
-            renderGallery(oldYtps.filter(y => y.script)); // render old ones if no new ones exist
-        }
-    });
+    room.collection('ytp_v1').subscribe(renderGallery);
 });

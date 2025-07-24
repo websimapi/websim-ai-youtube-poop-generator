@@ -261,9 +261,6 @@ main {
     box-shadow: 0 4px 15px rgba(0,0,0,0.2);
     position: relative;
     background-color: #111;
-    display: flex;
-    align-items: center;
-    justify-content: center;
 }
 
 #stage {
@@ -365,44 +362,32 @@ main {
     margin-right: 8px;
 }
 
-#post-generation-actions {
-    margin-top: 1em;
+.button-group {
     display: flex;
-    justify-content: center;
-    gap: 1em;
+    gap: 0.5em;
+    margin-top: auto; /* Pushes buttons to the bottom of the card */
 }
 
-#replay-btn, #download-btn {
-    padding: 12px 24px;
+.card-btn {
+    flex: 1;
+    padding: 10px;
     border: none;
-    border-radius: 8px;
-    font-size: 1.1rem;
+    border-radius: 6px;
+    font-size: 1rem;
     font-weight: 700;
     cursor: pointer;
-    transition: background-color 0.3s, transform 0.1s;
-}
-
-#replay-btn {
-    background-color: var(--primary-color);
+    transition: background-color 0.3s, color 0.3s;
     color: white;
 }
 
-#replay-btn:hover {
-    background-color: #357ABD;
-}
-
-#download-btn {
-    background-color: var(--secondary-color);
-    color: white;
-}
-
-#download-btn:hover {
-    background-color: #d9900b;
+.card-btn:disabled {
+    cursor: not-allowed;
+    opacity: 0.7;
 }
 
 .replay-btn {
     padding: 10px;
-    background-color: var(--primary-color);
+    background-color: var(--secondary-color);
     color: white;
     border: none;
     border-radius: 6px;
@@ -414,32 +399,15 @@ main {
 }
 
 .replay-btn:hover {
-    background-color: #357ABD;
-}
-
-.download-btn-gallery {
-    padding: 10px;
-    background-color: var(--secondary-color);
-    color: white;
-    border: none;
-    border-radius: 6px;
-    font-size: 0.9rem;
-    font-weight: 700;
-    cursor: pointer;
-    transition: background-color 0.3s;
-    width: 100%;
-    box-sizing: border-box;
-}
-
-.download-btn-gallery:hover {
     background-color: #d9900b;
 }
 
-.gallery-buttons {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 0.5em;
-    width: 100%;
+.download-btn {
+    background-color: var(--primary-color);
+}
+
+.download-btn:hover {
+    background-color: #357ABD;
 }
 
 /* Animations for YTP Effects */
