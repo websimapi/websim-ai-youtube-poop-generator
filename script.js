@@ -107,37 +107,6 @@ const YTP_SCRIPT_SCHEMA = {
 };
 
 
-/**
- * A utility function to retry a promise-based operation with exponential backoff.
- * @param {() => Promise<T>} operation The function that returns a promise to retry.
- * @param {object} options
- * @param {number} [options.retries=3] The maximum number of retries.
- * @param {number} [options.delay=1000] The initial delay in ms.
- * @param {(error: any, attempt: number) => void} [options.onRetry] A callback for each retry attempt.
- * @returns {Promise<T>}
- * @template T
- */
-async function retryOperation(operation, { retries = 3, delay = 1000, onRetry = null } = {}) {
-    let lastError;
-    for (let i = 0; i < retries; i++) {
-        try {
-            return await operation();
-        } catch (error) {
-            lastError = error;
-            if (onRetry) {
-                onRetry(error, i + 1);
-            }
-            if (i < retries - 1) {
-                const backoffDelay = delay * Math.pow(2, i);
-                console.log(`Retrying after ${backoffDelay}ms delay...`);
-                await new Promise(resolve => setTimeout(resolve, backoffDelay));
-            }
-        }
-    }
-    throw lastError;
-}
-
-
 // --- Video Generation ---
 
 /**
@@ -298,53 +267,6 @@ async function renderYTPtoCanvas(script, ctx, width, height) {
 
 
 /**
- * Fetches a resource using a series of CORS proxies as fallbacks.
- * This is to bypass "Access-Control-Allow-Origin" issues when fetching audio for the canvas-based video export.
- * @param {string} url The URL to fetch.
- * @returns {Promise<Response>}
- */
-async function fetchWithCorsProxy(url) {
-    if (!url) {
-        throw new Error("URL is undefined or null");
-    }
-    // Proxies are prepended to the URL.
-    const CORS_PROXIES = [
-        'https://corsproxy.io/?',
-        'https://thingproxy.freeboard.io/fetch/'
-    ];
-
-    for (const proxy of CORS_PROXIES) {
-        const proxyUrl = proxy + url;
-        try {
-            console.log(`Attempting to fetch via proxy: ${proxy}`);
-            const response = await fetch(proxyUrl);
-            if (response.ok) {
-                console.log(`Successfully fetched from ${proxyUrl}`);
-                return response;
-            }
-            console.warn(`Fetch from proxy ${proxy} failed with status: ${response.status}`);
-        } catch (error) {
-            console.warn(`Fetch from proxy ${proxy} threw an error:`, error);
-        }
-    }
-
-    // As a final fallback, try fetching directly. This might work for some environments or if the CORS policy is fixed.
-    try {
-        console.log('All proxies failed, attempting direct fetch...');
-        const response = await fetch(url);
-        if (response.ok) {
-            console.log('Direct fetch was successful.');
-            return response;
-        }
-        throw new Error(`Direct fetch failed with status: ${response.status}`);
-    } catch(error) {
-        console.error('Direct fetch also failed:', error);
-        throw new Error(`Failed to fetch resource from all proxies and directly: ${url}`);
-    }
-}
-
-
-/**
  * Creates a single audio track by concatenating all dialogue from the script.
  * @param {object} script The YTP script.
  * @param {AudioContext} audioContext The audio context to use.
@@ -364,17 +286,12 @@ async function concatenateAudio(script, audioContext) {
                 const elementsWithAudio = scene.elements.filter(el => el.audio_url);
                 if (elementsWithAudio.length > 0) {
                     try {
-                        // Using retryOperation for getAudioDuration as well
-                        const durationsMs = await Promise.all(elementsWithAudio.map(el => {
-                            const getDuration = () => getAudioDuration(el.audio_url);
-                            const onRetry = (err, attempt) => console.warn(`(Duration Check) Attempt ${attempt} failed for audio in scene ${i}:`, err.message);
-                            return retryOperation(getDuration, { retries: 3, onRetry, delay: 500 });
-                        }));
+                        const durationsMs = await Promise.all(elementsWithAudio.map(el => getAudioDuration(el.audio_url)));
                         const totalDurationMs = durationsMs.reduce((a, b) => a + b, 0);
                         console.log(`Scene ${i} has ${elementsWithAudio.length} audio clips with total duration: ${totalDurationMs}ms`);
                         return totalDurationMs / 1000;
                     } catch (error) {
-                        console.error(`Error calculating audio duration for scene ${i} after retries, defaulting to 3s.`, error);
+                        console.error(`Error calculating audio duration for scene ${i}, defaulting to 3s.`, error);
                         return 3;
                     }
                 }
@@ -411,23 +328,87 @@ async function concatenateAudio(script, audioContext) {
         
         let timeInScene = 0;
         for (const element of elementsWithAudio) {
+            console.log(`Processing audio for scene ${i}, element: "${element.dialogue}"`);
+            console.log(`Audio URL: ${element.audio_url}`);
+            
+            let audioBuffer = null;
+            
+            // Method 1: Try direct fetch (current approach)
             try {
-                const processAudio = async () => {
-                    const response = await fetchWithCorsProxy(element.audio_url);
-                    const arrayBuffer = await response.arrayBuffer();
-                    return await audioContext.decodeAudioData(arrayBuffer.slice(0)); // copy buffer
-                };
-
-                const onRetry = (error, attempt) => {
-                    console.warn(`Attempt ${attempt} to process audio for "${element.dialogue}" failed:`, error, `Retrying...`);
-                };
-
-                const audioBuffer = await retryOperation(processAudio, { onRetry, retries: 3, delay: 1000 });
-
-                outputBuffer.getChannelData(0).set(audioBuffer.getChannelData(0), Math.ceil((currentTime + timeInScene) * audioContext.sampleRate));
-                timeInScene += audioBuffer.duration;
+                console.log(`Method 1: Attempting direct fetch for ${element.audio_url}`);
+                const response = await fetch(element.audio_url, {
+                    mode: 'cors',
+                    headers: {
+                        'Accept': 'audio/*'
+                    }
+                });
+                
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+                
+                console.log(`Fetch successful, response headers:`, Object.fromEntries(response.headers.entries()));
+                const arrayBuffer = await response.arrayBuffer();
+                console.log(`ArrayBuffer size: ${arrayBuffer.byteLength} bytes`);
+                
+                audioBuffer = await audioContext.decodeAudioData(arrayBuffer.slice(0)); // copy buffer
+                console.log(`Method 1 successful: Audio decoded, duration: ${audioBuffer.duration}s`);
+                
             } catch (error) {
-                console.error(`Failed to fetch or decode audio for element in scene ${i} after multiple retries:`, element.dialogue, error);
+                console.warn(`Method 1 failed for ${element.audio_url}:`, error);
+                
+                // Method 2: Try using Audio element as source
+                try {
+                    console.log(`Method 2: Attempting Audio element approach for ${element.audio_url}`);
+                    audioBuffer = await loadAudioWithElement(element.audio_url, audioContext);
+                    console.log(`Method 2 successful: Audio loaded via element, duration: ${audioBuffer.duration}s`);
+                    
+                } catch (error2) {
+                    console.warn(`Method 2 failed for ${element.audio_url}:`, error2);
+                    
+                    // Method 3: Try with no-cors mode (won't work for decoding, but let's see what we get)
+                    try {
+                        console.log(`Method 3: Attempting no-cors fetch for ${element.audio_url}`);
+                        const response = await fetch(element.audio_url, { mode: 'no-cors' });
+                        console.log(`Method 3: No-cors fetch completed, but opaque response received`);
+                        
+                        // This approach won't work for audio decoding but helps us understand the CORS issue
+                        throw new Error("No-cors mode produces opaque response, cannot decode audio");
+                        
+                    } catch (error3) {
+                        console.error(`All methods failed for ${element.audio_url}:`, error3);
+                        
+                        // Create a silent buffer of appropriate duration as fallback
+                        const estimatedDuration = element.dialogue ? Math.max(1, element.dialogue.length * 0.1) : 1;
+                        console.log(`Creating silent fallback buffer of ${estimatedDuration}s`);
+                        audioBuffer = audioContext.createBuffer(1, Math.ceil(estimatedDuration * audioContext.sampleRate), audioContext.sampleRate);
+                    }
+                }
+            }
+            
+            if (audioBuffer && audioBuffer.duration > 0) {
+                try {
+                    const outputData = outputBuffer.getChannelData(0);
+                    const inputData = audioBuffer.getChannelData(0);
+                    const startSample = Math.ceil((currentTime + timeInScene) * audioContext.sampleRate);
+                    
+                    console.log(`Copying audio data: startSample=${startSample}, inputLength=${inputData.length}, outputLength=${outputData.length}`);
+                    
+                    // Ensure we don't exceed buffer bounds
+                    const samplesToCopy = Math.min(inputData.length, outputData.length - startSample);
+                    if (samplesToCopy > 0) {
+                        outputData.set(inputData.subarray(0, samplesToCopy), startSample);
+                        console.log(`Successfully copied ${samplesToCopy} samples`);
+                    } else {
+                        console.warn(`No samples to copy: samplesToCopy=${samplesToCopy}`);
+                    }
+                    
+                    timeInScene += audioBuffer.duration;
+                } catch (copyError) {
+                    console.error(`Error copying audio data:`, copyError);
+                }
+            } else {
+                console.warn(`Invalid audio buffer for element: ${element.dialogue}`);
             }
         }
         currentTime += sceneDurationsSec[i];
@@ -437,103 +418,234 @@ async function concatenateAudio(script, audioContext) {
     return outputBuffer;
 }
 
+/**
+ * Alternative method to load audio using Audio element (bypasses some CORS issues)
+ * @param {string} url The audio URL
+ * @param {AudioContext} audioContext The audio context
+ * @returns {Promise<AudioBuffer>}
+ */
+function loadAudioWithElement(url, audioContext) {
+    return new Promise((resolve, reject) => {
+        const audio = new Audio();
+        audio.crossOrigin = 'anonymous'; // Try to request CORS
+        
+        audio.addEventListener('canplaythrough', async () => {
+            try {
+                console.log(`Audio element loaded successfully: ${url}`);
+                
+                // Create a MediaElementAudioSourceNode
+                const source = audioContext.createMediaElementSource(audio);
+                
+                // Create an offline context to capture the audio
+                const offlineContext = new OfflineAudioContext(1, Math.ceil(audio.duration * audioContext.sampleRate), audioContext.sampleRate);
+                const offlineSource = offlineContext.createMediaElementSource(audio);
+                offlineSource.connect(offlineContext.destination);
+                
+                // This approach has limitations due to security restrictions
+                // Let's try a different approach using fetch with different headers
+                
+                throw new Error("MediaElementSource approach has CORS limitations, falling back");
+                
+            } catch (error) {
+                console.log(`MediaElement approach failed, trying alternative: ${error.message}`);
+                
+                // Try fetch with different headers
+                fetch(url, {
+                    mode: 'cors',
+                    credentials: 'omit',
+                    headers: {
+                        'Accept': 'audio/mpeg, audio/wav, audio/*',
+                        'Cache-Control': 'no-cache'
+                    }
+                }).then(response => {
+                    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                    return response.arrayBuffer();
+                }).then(arrayBuffer => {
+                    return audioContext.decodeAudioData(arrayBuffer);
+                }).then(audioBuffer => {
+                    console.log(`Alternative fetch method succeeded for ${url}`);
+                    resolve(audioBuffer);
+                }).catch(fetchError => {
+                    console.error(`Alternative fetch also failed for ${url}:`, fetchError);
+                    reject(fetchError);
+                });
+            }
+        });
+        
+        audio.addEventListener('error', (error) => {
+            console.error(`Audio element error for ${url}:`, error);
+            reject(new Error(`Audio element failed to load: ${url}`));
+        });
+        
+        // Set a timeout to prevent hanging
+        setTimeout(() => {
+            reject(new Error(`Timeout loading audio: ${url}`));
+        }, 10000);
+        
+        audio.src = url;
+        audio.load();
+    });
+}
+
 
 /**
  * Generates a downloadable WebM video file from a YTP script.
  * @param {object} ytp The full YTP record from the database.
  */
 async function generateVideoFile(ytp) {
-    console.log("Starting video file generation...");
-    // 1. Setup Canvas for rendering
-    const canvas = document.createElement('canvas');
-    // Ensure player container is not hidden to get its dimensions
-    const wasHidden = playerContainer.classList.contains('hidden');
-    if (wasHidden) {
-       playerContainer.classList.remove('hidden');
-    }
+    console.log("Starting video file generation for:", ytp.prompt);
     
-    const playerRect = playerContainer.getBoundingClientRect();
-
-    if(wasHidden) {
-        playerContainer.classList.add('hidden');
-    }
-
-    canvas.width = playerRect.width > 0 ? playerRect.width : 640;
-    canvas.height = playerRect.height > 0 ? playerRect.height : 360;
-    const ctx = canvas.getContext('2d');
-
-    // 2. Setup MediaRecorder
-    const chunks = [];
-    const videoStream = canvas.captureStream(30); // 30 FPS
-    console.log("Canvas and video stream prepared.");
-
-    // 3. Setup Audio Stream
-    let audioContext;
-    let audioStream = null;
-
     try {
-        console.log("Attempting to create and process audio stream...");
-        audioContext = new AudioContext();
-        const concatenatedBuffer = await concatenateAudio(ytp.script, audioContext);
-        
-        if (concatenatedBuffer && concatenatedBuffer.length > 0) {
-            const audioSource = audioContext.createBufferSource();
-            audioSource.buffer = concatenatedBuffer;
-            const audioDestination = audioContext.createMediaStreamDestination();
-            audioSource.connect(audioDestination);
-            audioStream = audioDestination.stream;
-            audioSource.start();
-            console.log("Audio stream created successfully.");
-        } else {
-            console.log("No audio buffer was generated, video will be silent.");
+        // 1. Setup Canvas for rendering
+        const canvas = document.createElement('canvas');
+        // Ensure player container is not hidden to get its dimensions
+        const wasHidden = playerContainer.classList.contains('hidden');
+        if (wasHidden) {
+           playerContainer.classList.remove('hidden');
         }
+        
+        const playerRect = playerContainer.getBoundingClientRect();
+
+        if(wasHidden) {
+            playerContainer.classList.add('hidden');
+        }
+
+        canvas.width = playerRect.width > 0 ? playerRect.width : 640;
+        canvas.height = playerRect.height > 0 ? playerRect.height : 360;
+        const ctx = canvas.getContext('2d');
+        
+        console.log(`Canvas setup: ${canvas.width}x${canvas.height}`);
+
+        // 2. Setup MediaRecorder
+        const chunks = [];
+        const videoStream = canvas.captureStream(30); // 30 FPS
+        console.log("Canvas and video stream prepared.");
+
+        // 3. Setup Audio Stream with enhanced error handling
+        let audioContext;
+        let audioStream = null;
+        let audioProcessingSuccess = false;
+
+        try {
+            console.log("Attempting to create and process audio stream...");
+            audioContext = new (window.AudioContext || window.webkitAudioContext)();
+            console.log(`AudioContext created: sampleRate=${audioContext.sampleRate}, state=${audioContext.state}`);
+            
+            // Resume audio context if suspended (required in some browsers)
+            if (audioContext.state === 'suspended') {
+                await audioContext.resume();
+                console.log("AudioContext resumed");
+            }
+            
+            const concatenatedBuffer = await concatenateAudio(ytp.script, audioContext);
+            
+            if (concatenatedBuffer && concatenatedBuffer.length > 0) {
+                console.log(`Audio buffer created successfully: duration=${concatenatedBuffer.duration}s, channels=${concatenatedBuffer.numberOfChannels}`);
+                
+                const audioSource = audioContext.createBufferSource();
+                audioSource.buffer = concatenatedBuffer;
+                const audioDestination = audioContext.createMediaStreamDestination();
+                audioSource.connect(audioDestination);
+                audioStream = audioDestination.stream;
+                
+                console.log(`Audio stream created: ${audioStream.getAudioTracks().length} audio tracks`);
+                audioSource.start();
+                audioProcessingSuccess = true;
+                console.log("Audio source started successfully.");
+            } else {
+                console.log("No audio buffer was generated, video will be silent.");
+            }
+        } catch (error) {
+            console.error("Audio processing failed with error:", error);
+            console.error("Error stack:", error.stack);
+            // We can continue to generate a silent video
+        }
+
+        // 4. Combine streams and start recording
+        const videoTracks = videoStream.getVideoTracks();
+        const audioTracks = audioStream ? audioStream.getAudioTracks() : [];
+        console.log(`Combining streams: ${videoTracks.length} video track(s), ${audioTracks.length} audio track(s).`);
+
+        const combinedStream = new MediaStream([...videoTracks, ...audioTracks]);
+        console.log(`Combined stream created with ${combinedStream.getTracks().length} total tracks`);
+        
+        // Check MediaRecorder support with different codecs
+        const mimeTypes = [
+            'video/webm; codecs=vp8,opus',
+            'video/webm; codecs=vp9,opus', 
+            'video/webm; codecs=vp8',
+            'video/webm'
+        ];
+        
+        let selectedMimeType = null;
+        for (const mimeType of mimeTypes) {
+            if (MediaRecorder.isTypeSupported(mimeType)) {
+                selectedMimeType = mimeType;
+                console.log(`Using MIME type: ${mimeType}`);
+                break;
+            }
+        }
+        
+        if (!selectedMimeType) {
+            throw new Error("No supported MIME type found for MediaRecorder");
+        }
+        
+        const recorder = new MediaRecorder(combinedStream, { 
+            mimeType: selectedMimeType,
+            videoBitsPerSecond: 2500000, // 2.5 Mbps
+            audioBitsPerSecond: audioProcessingSuccess ? 128000 : undefined // 128 kbps if audio exists
+        });
+        
+        recorder.ondataavailable = e => {
+            if (e.data.size > 0) {
+                chunks.push(e.data);
+                console.log(`Data chunk received: ${e.data.size} bytes`);
+            }
+        };
+
+        recorder.onstop = () => {
+            console.log("MediaRecorder stopped. Creating blob...");
+            const blob = new Blob(chunks, { type: 'video/webm' });
+            console.log(`Final blob created: ${blob.size} bytes`);
+            
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            const safePrompt = (ytp.prompt || 'ytp').substring(0, 30).replace(/[^a-z0-9]/gi, '_').toLowerCase();
+            a.download = `${safePrompt}.webm`;
+            document.body.appendChild(a);
+            a.click();
+            URL.revokeObjectURL(url);
+            a.remove();
+            if (audioContext) {
+                audioContext.close();
+                console.log("AudioContext closed");
+            }
+            console.log("Download triggered and resources cleaned up.");
+        };
+
+        recorder.onerror = (event) => {
+            console.error("MediaRecorder error:", event.error);
+        };
+
+        recorder.start(1000); // Collect data every second
+        console.log("MediaRecorder started with options:", recorder.mimeType);
+        
+        // 5. Render video content to canvas, which is being recorded
+        await renderYTPtoCanvas(ytp.script, ctx, canvas.width, canvas.height);
+        
+        // 6. Stop recording and trigger download
+        // Use a small timeout to ensure the last frame is captured
+        setTimeout(() => {
+            console.log("Stopping MediaRecorder...");
+            recorder.stop();
+        }, 500);
+        
     } catch (error) {
-        console.error("Audio processing failed:", error);
-        // We can continue to generate a silent video
+        console.error("Video generation failed:", error);
+        console.error("Error stack:", error.stack);
+        throw error;
     }
-
-
-    // 4. Combine streams and start recording
-    const videoTracks = videoStream.getVideoTracks();
-    const audioTracks = audioStream ? audioStream.getAudioTracks() : [];
-    console.log(`Combining streams: ${videoTracks.length} video track(s), ${audioTracks.length} audio track(s).`);
-
-    const combinedStream = new MediaStream([...videoTracks, ...audioTracks]);
-    
-    const recorder = new MediaRecorder(combinedStream, { mimeType: 'video/webm; codecs=vp8,opus' });
-    
-    recorder.ondataavailable = e => {
-        if (e.data.size > 0) chunks.push(e.data);
-    };
-
-    recorder.onstop = () => {
-        console.log("MediaRecorder stopped. Creating blob...");
-        const blob = new Blob(chunks, { type: 'video/webm' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        const safePrompt = (ytp.prompt || 'ytp').substring(0, 30).replace(/[^a-z0-9]/gi, '_').toLowerCase();
-        a.download = `${safePrompt}.webm`;
-        document.body.appendChild(a);
-        a.click();
-        URL.revokeObjectURL(url);
-        a.remove();
-        if (audioContext) audioContext.close();
-        console.log("Download triggered and resources cleaned up.");
-    };
-
-    recorder.start();
-    console.log("MediaRecorder started.");
-    
-    // 5. Render video content to canvas, which is being recorded
-    await renderYTPtoCanvas(ytp.script, ctx, canvas.width, canvas.height);
-    
-    // 6. Stop recording and trigger download
-    // Use a small timeout to ensure the last frame is captured
-    setTimeout(() => {
-        console.log("Stopping MediaRecorder...");
-      recorder.stop();
-    }, 500);
 }
 
 
