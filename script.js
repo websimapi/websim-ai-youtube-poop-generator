@@ -118,7 +118,6 @@ function getAudioDuration(url) {
     return new Promise((resolve, reject) => {
         if (!url) return resolve(0);
         const audio = new Audio(url);
-        audio.crossOrigin = 'anonymous'; // Add for CORS
         audio.onloadedmetadata = () => {
             resolve(audio.duration * 1000); // return in ms
         };
@@ -268,6 +267,53 @@ async function renderYTPtoCanvas(script, ctx, width, height) {
 
 
 /**
+ * Fetches a resource using a series of CORS proxies as fallbacks.
+ * This is to bypass "Access-Control-Allow-Origin" issues when fetching audio for the canvas-based video export.
+ * @param {string} url The URL to fetch.
+ * @returns {Promise<Response>}
+ */
+async function fetchWithCorsProxy(url) {
+    if (!url) {
+        throw new Error("URL is undefined or null");
+    }
+    // Proxies are prepended to the URL.
+    const CORS_PROXIES = [
+        'https://corsproxy.io/?',
+        'https://thingproxy.freeboard.io/fetch/'
+    ];
+
+    for (const proxy of CORS_PROXIES) {
+        const proxyUrl = proxy + url;
+        try {
+            console.log(`Attempting to fetch via proxy: ${proxy}`);
+            const response = await fetch(proxyUrl);
+            if (response.ok) {
+                console.log(`Successfully fetched from ${proxyUrl}`);
+                return response;
+            }
+            console.warn(`Fetch from proxy ${proxy} failed with status: ${response.status}`);
+        } catch (error) {
+            console.warn(`Fetch from proxy ${proxy} threw an error:`, error);
+        }
+    }
+
+    // As a final fallback, try fetching directly. This might work for some environments or if the CORS policy is fixed.
+    try {
+        console.log('All proxies failed, attempting direct fetch...');
+        const response = await fetch(url);
+        if (response.ok) {
+            console.log('Direct fetch was successful.');
+            return response;
+        }
+        throw new Error(`Direct fetch failed with status: ${response.status}`);
+    } catch(error) {
+        console.error('Direct fetch also failed:', error);
+        throw new Error(`Failed to fetch resource from all proxies and directly: ${url}`);
+    }
+}
+
+
+/**
  * Creates a single audio track by concatenating all dialogue from the script.
  * @param {object} script The YTP script.
  * @param {AudioContext} audioContext The audio context to use.
@@ -330,14 +376,10 @@ async function concatenateAudio(script, audioContext) {
         let timeInScene = 0;
         for (const element of elementsWithAudio) {
             try {
-                // Use fetch with mode:'cors' to handle cross-origin audio requests properly
-                const response = await fetch(element.audio_url, { mode: 'cors' });
-                if (!response.ok) {
-                    throw new Error(`HTTP error! status: ${response.status}`);
-                }
+                // Use the CORS proxy fetcher to avoid cross-origin issues.
+                const response = await fetchWithCorsProxy(element.audio_url);
                 const arrayBuffer = await response.arrayBuffer();
-                // Use a copy of the buffer to avoid issues with underlying resources being detached.
-                const audioBuffer = await audioContext.decodeAudioData(arrayBuffer.slice(0)); 
+                const audioBuffer = await audioContext.decodeAudioData(arrayBuffer.slice(0)); // copy buffer
 
                 outputBuffer.getChannelData(0).set(audioBuffer.getChannelData(0), Math.ceil((currentTime + timeInScene) * audioContext.sampleRate));
                 timeInScene += audioBuffer.duration;
@@ -726,7 +768,6 @@ function playAudioAndWait(url) {
             return;
         }
         const audio = new Audio(url);
-        audio.crossOrigin = 'anonymous'; // Add for CORS
         audio.onended = () => resolve();
         // Resolve on error to prevent the entire YTP from getting stuck
         audio.onerror = () => resolve(); 
