@@ -288,24 +288,154 @@ async function playYTP(ytp) {
     };
 }
 
-
 /**
- * Plays an audio file and returns a promise that resolves when the audio has finished playing.
- * @param {string} url The URL of the audio file to play.
- * @returns {Promise<void>}
+ * A helper class to manage the state and drawing of an animated element
+ * for the video recording process.
  */
-function playAudioAndWait(url) {
-    return new Promise((resolve) => {
-        if (!url) {
-            resolve();
-            return;
+class ElementAnimator {
+    constructor(element, image, bounds) {
+        this.element = element;
+        this.image = image;
+        this.bounds = bounds; // { width, height } of the canvas
+
+        // Convert percentage-based position and size to pixel values
+        this.w = (element.size / 100) * this.bounds.width;
+        this.h = this.image ? (this.w / this.image.width) * this.image.height : this.w;
+        this.x = (element.position.x / 100) * this.bounds.width;
+        this.y = (element.position.y / 100) * this.bounds.height;
+
+        // Animation state
+        this.dx = 5; // Horizontal velocity for bounce
+        this.dy = 5; // Vertical velocity for bounce
+    }
+
+    updateAndDraw(ctx, timestamp) {
+        if (!this.image) return;
+
+        ctx.save();
+        
+        // Handle animations that modify position over time
+        if (this.element.animation === 'bounce') {
+            this.x += this.dx;
+            this.y += this.dy;
+
+            // Bounce off edges
+            if (this.x - this.w / 2 < 0 || this.x + this.w / 2 > this.bounds.width) this.dx *= -1;
+            if (this.y - this.h / 2 < 0 || this.y + this.h / 2 > this.bounds.height) this.dy *= -1;
         }
-        const audio = new Audio(url);
-        audio.onended = () => resolve();
-        // Resolve on error to prevent the entire YTP from getting stuck
-        audio.onerror = () => resolve(); 
-        audio.play().catch(() => resolve()); // Also resolve if play() is interrupted or fails
+
+        let drawX = this.x;
+        let drawY = this.y;
+
+        // Handle animations that are frame-based (like shake)
+        if (this.element.animation === 'shake') {
+            const shakeAmount = 10;
+            drawX += (Math.random() - 0.5) * shakeAmount;
+            drawY += (Math.random() - 0.5) * shakeAmount;
+        }
+        
+        ctx.translate(drawX, drawY);
+
+        // Draw the image centered on its x/y coordinates
+        ctx.drawImage(this.image, -this.w / 2, -this.h / 2, this.w, this.h);
+        
+        ctx.restore();
+    }
+}
+
+
+async function recordYTP(script) {
+    const FRAME_RATE = 30;
+    const DURATION_PER_SCENE_WITHOUT_AUDIO = 3; // seconds
+    const VIDEO_WIDTH = 1280;
+    const VIDEO_HEIGHT = 720;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = VIDEO_WIDTH;
+    canvas.height = VIDEO_HEIGHT;
+    const ctx = canvas.getContext('2d');
+
+    const writer = new WebMWriter({
+        quality: 0.95,
+        frameRate: FRAME_RATE,
     });
+
+    const loadImage = (src) => new Promise((resolve, reject) => {
+        if (!src) return resolve(null);
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => resolve(img);
+        img.onerror = (e) => {
+            console.error(`Failed to load image: ${src}`, e);
+            resolve(null); // Resolve with null to not break the whole process
+        };
+        img.src = src;
+    });
+
+    const getAudioDuration = (url) => new Promise((resolve) => {
+        if (!url) return resolve(0);
+        const audio = new Audio();
+        audio.src = url;
+        audio.addEventListener('loadedmetadata', () => resolve(audio.duration));
+        audio.addEventListener('error', () => resolve(0));
+    });
+
+    for (const scene of script.scenes) {
+        ctx.fillStyle = 'black';
+        ctx.fillRect(0, 0, VIDEO_WIDTH, VIDEO_HEIGHT);
+
+        const backgroundImage = await loadImage(scene.background_url);
+        const elementImages = await Promise.all(
+            scene.elements.map(el => loadImage(el.asset_url))
+        );
+
+        let sceneDuration = 0;
+        const audioDurations = await Promise.all(scene.elements.map((el, i) => getAudioDuration(el.audio_url)));
+        sceneDuration = audioDurations.reduce((sum, duration) => sum + duration, 0);
+
+        if (sceneDuration === 0) {
+            sceneDuration = DURATION_PER_SCENE_WITHOUT_AUDIO;
+        }
+
+        const animators = scene.elements.map((element, index) => {
+            return new ElementAnimator(element, elementImages[index], {
+                width: VIDEO_WIDTH,
+                height: VIDEO_HEIGHT
+            });
+        });
+
+        const totalFrames = Math.round(sceneDuration * FRAME_RATE);
+        for (let i = 0; i < totalFrames; i++) {
+            const timestamp = i / FRAME_RATE;
+
+            // Clear canvas
+            ctx.fillStyle = 'black';
+            ctx.fillRect(0, 0, VIDEO_WIDTH, VIDEO_HEIGHT);
+
+            // Draw background
+            if (backgroundImage) {
+                ctx.drawImage(backgroundImage, 0, 0, VIDEO_WIDTH, VIDEO_HEIGHT);
+            }
+
+            // Update and draw each element
+            animators.forEach(animator => {
+                if(animator.image) { // Don't try to draw if image failed to load
+                    animator.updateAndDraw(ctx, timestamp);
+                }
+            });
+
+            // Add frame to writer
+            writer.addFrame(canvas);
+            
+            // A small delay to allow the event loop to breathe
+            if (i % 10 === 0) {
+                await new Promise(resolve => setTimeout(resolve, 0));
+            }
+        }
+    }
+
+    const blob = await writer.complete();
+    return new File([blob], "ytp.webm", { type: "video/webm" });
 }
 
 
