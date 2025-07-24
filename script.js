@@ -118,6 +118,7 @@ function getAudioDuration(url) {
     return new Promise((resolve, reject) => {
         if (!url) return resolve(0);
         const audio = new Audio(url);
+        audio.crossOrigin = 'anonymous'; // Add for CORS
         audio.onloadedmetadata = () => {
             resolve(audio.duration * 1000); // return in ms
         };
@@ -329,12 +330,14 @@ async function concatenateAudio(script, audioContext) {
         let timeInScene = 0;
         for (const element of elementsWithAudio) {
             try {
-                const response = await fetch(element.audio_url);
+                // Use fetch with mode:'cors' to handle cross-origin audio requests properly
+                const response = await fetch(element.audio_url, { mode: 'cors' });
                 if (!response.ok) {
                     throw new Error(`HTTP error! status: ${response.status}`);
                 }
                 const arrayBuffer = await response.arrayBuffer();
-                const audioBuffer = await audioContext.decodeAudioData(arrayBuffer.slice(0)); // copy buffer
+                // Use a copy of the buffer to avoid issues with underlying resources being detached.
+                const audioBuffer = await audioContext.decodeAudioData(arrayBuffer.slice(0)); 
 
                 outputBuffer.getChannelData(0).set(audioBuffer.getChannelData(0), Math.ceil((currentTime + timeInScene) * audioContext.sampleRate));
                 timeInScene += audioBuffer.duration;
@@ -723,6 +726,7 @@ function playAudioAndWait(url) {
             return;
         }
         const audio = new Audio(url);
+        audio.crossOrigin = 'anonymous'; // Add for CORS
         audio.onended = () => resolve();
         // Resolve on error to prevent the entire YTP from getting stuck
         audio.onerror = () => resolve(); 
