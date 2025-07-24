@@ -259,6 +259,10 @@ async function renderYTPtoCanvas(script, ctx, width, height) {
  * @returns {Promise<AudioBuffer>} The concatenated audio buffer.
  */
 async function concatenateAudio(script, audioContext) {
+    if (!script || !script.scenes || script.scenes.length === 0) {
+        return null;
+    }
+
     const sceneDurations = await Promise.all(
         script.scenes.map(async (scene) => {
             const elementsWithAudio = scene.elements.filter(el => el.audio_url);
@@ -271,7 +275,13 @@ async function concatenateAudio(script, audioContext) {
     );
     
     const totalDuration = sceneDurations.reduce((a, b) => a + b, 0);
-    const outputBuffer = audioContext.createBuffer(1, Math.ceil(audioContext.sampleRate * totalDuration), audioContext.sampleRate);
+
+    if (totalDuration <= 0) {
+        return null; // Return null if there's nothing to process
+    }
+
+    const bufferLength = Math.ceil(audioContext.sampleRate * totalDuration);
+    const outputBuffer = audioContext.createBuffer(1, bufferLength, audioContext.sampleRate);
     
     let currentTime = 0;
     for (let i = 0; i < script.scenes.length; i++) {
@@ -303,9 +313,15 @@ async function generateVideoFile(ytp) {
     const canvas = document.createElement('canvas');
     // Ensure player container is not hidden to get its dimensions
     const wasHidden = playerContainer.classList.contains('hidden');
-    playerContainer.classList.remove('hidden');
+    if (wasHidden) {
+       playerContainer.classList.remove('hidden');
+    }
+    
     const playerRect = playerContainer.getBoundingClientRect();
-    if(wasHidden) playerContainer.classList.add('hidden');
+
+    if(wasHidden) {
+        playerContainer.classList.add('hidden');
+    }
 
     canvas.width = playerRect.width > 0 ? playerRect.width : 640;
     canvas.height = playerRect.height > 0 ? playerRect.height : 360;
@@ -317,15 +333,30 @@ async function generateVideoFile(ytp) {
 
     // 3. Setup Audio Stream
     const audioContext = new AudioContext();
-    const concatenatedBuffer = await concatenateAudio(ytp.script, audioContext);
-    const audioSource = audioContext.createBufferSource();
-    audioSource.buffer = concatenatedBuffer;
-    const audioDestination = audioContext.createMediaStreamDestination();
-    audioSource.connect(audioDestination);
-    const audioStream = audioDestination.stream;
+    let audioStream;
+
+    try {
+        const concatenatedBuffer = await concatenateAudio(ytp.script, audioContext);
+        
+        if (concatenatedBuffer && concatenatedBuffer.length > 0) {
+            const audioSource = audioContext.createBufferSource();
+            audioSource.buffer = concatenatedBuffer;
+            const audioDestination = audioContext.createMediaStreamDestination();
+            audioSource.connect(audioDestination);
+            audioStream = audioDestination.stream;
+            audioSource.start();
+        }
+    } catch (error) {
+        console.error("Audio processing failed:", error);
+        // We can continue to generate a silent video
+    }
+
 
     // 4. Combine streams and start recording
-    const combinedStream = new MediaStream([...videoStream.getVideoTracks(), ...audioStream.getAudioTracks()]);
+    const videoTracks = videoStream.getVideoTracks();
+    const audioTracks = audioStream ? audioStream.getAudioTracks() : [];
+    const combinedStream = new MediaStream([...videoTracks, ...audioTracks]);
+    
     const recorder = new MediaRecorder(combinedStream, { mimeType: 'video/webm' });
     
     recorder.ondataavailable = e => {
@@ -337,7 +368,8 @@ async function generateVideoFile(ytp) {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `${(ytp.prompt || 'ytp').slice(0, 20).replace(/[^a-z0-9]/gi, '_')}.webm`;
+        const safePrompt = (ytp.prompt || 'ytp').substring(0, 30).replace(/[^a-z0-9]/gi, '_').toLowerCase();
+        a.download = `${safePrompt}.webm`;
         document.body.appendChild(a);
         a.click();
         URL.revokeObjectURL(url);
@@ -346,13 +378,15 @@ async function generateVideoFile(ytp) {
     };
 
     recorder.start();
-    audioSource.start();
     
     // 5. Render video content to canvas, which is being recorded
     await renderYTPtoCanvas(ytp.script, ctx, canvas.width, canvas.height);
     
     // 6. Stop recording and trigger download
-    recorder.stop();
+    // Use a small timeout to ensure the last frame is captured
+    setTimeout(() => {
+      recorder.stop();
+    }, 500);
 }
 
 
