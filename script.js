@@ -107,6 +107,37 @@ const YTP_SCRIPT_SCHEMA = {
 };
 
 
+/**
+ * A utility function to retry a promise-based operation with exponential backoff.
+ * @param {() => Promise<T>} operation The function that returns a promise to retry.
+ * @param {object} options
+ * @param {number} [options.retries=3] The maximum number of retries.
+ * @param {number} [options.delay=1000] The initial delay in ms.
+ * @param {(error: any, attempt: number) => void} [options.onRetry] A callback for each retry attempt.
+ * @returns {Promise<T>}
+ * @template T
+ */
+async function retryOperation(operation, { retries = 3, delay = 1000, onRetry = null } = {}) {
+    let lastError;
+    for (let i = 0; i < retries; i++) {
+        try {
+            return await operation();
+        } catch (error) {
+            lastError = error;
+            if (onRetry) {
+                onRetry(error, i + 1);
+            }
+            if (i < retries - 1) {
+                const backoffDelay = delay * Math.pow(2, i);
+                console.log(`Retrying after ${backoffDelay}ms delay...`);
+                await new Promise(resolve => setTimeout(resolve, backoffDelay));
+            }
+        }
+    }
+    throw lastError;
+}
+
+
 // --- Video Generation ---
 
 /**
@@ -333,12 +364,17 @@ async function concatenateAudio(script, audioContext) {
                 const elementsWithAudio = scene.elements.filter(el => el.audio_url);
                 if (elementsWithAudio.length > 0) {
                     try {
-                        const durationsMs = await Promise.all(elementsWithAudio.map(el => getAudioDuration(el.audio_url)));
+                        // Using retryOperation for getAudioDuration as well
+                        const durationsMs = await Promise.all(elementsWithAudio.map(el => {
+                            const getDuration = () => getAudioDuration(el.audio_url);
+                            const onRetry = (err, attempt) => console.warn(`(Duration Check) Attempt ${attempt} failed for audio in scene ${i}:`, err.message);
+                            return retryOperation(getDuration, { retries: 3, onRetry, delay: 500 });
+                        }));
                         const totalDurationMs = durationsMs.reduce((a, b) => a + b, 0);
                         console.log(`Scene ${i} has ${elementsWithAudio.length} audio clips with total duration: ${totalDurationMs}ms`);
                         return totalDurationMs / 1000;
                     } catch (error) {
-                        console.error(`Error calculating audio duration for scene ${i}, defaulting to 3s.`, error);
+                        console.error(`Error calculating audio duration for scene ${i} after retries, defaulting to 3s.`, error);
                         return 3;
                     }
                 }
@@ -376,15 +412,22 @@ async function concatenateAudio(script, audioContext) {
         let timeInScene = 0;
         for (const element of elementsWithAudio) {
             try {
-                // Use the CORS proxy fetcher to avoid cross-origin issues.
-                const response = await fetchWithCorsProxy(element.audio_url);
-                const arrayBuffer = await response.arrayBuffer();
-                const audioBuffer = await audioContext.decodeAudioData(arrayBuffer.slice(0)); // copy buffer
+                const processAudio = async () => {
+                    const response = await fetchWithCorsProxy(element.audio_url);
+                    const arrayBuffer = await response.arrayBuffer();
+                    return await audioContext.decodeAudioData(arrayBuffer.slice(0)); // copy buffer
+                };
+
+                const onRetry = (error, attempt) => {
+                    console.warn(`Attempt ${attempt} to process audio for "${element.dialogue}" failed:`, error, `Retrying...`);
+                };
+
+                const audioBuffer = await retryOperation(processAudio, { onRetry, retries: 3, delay: 1000 });
 
                 outputBuffer.getChannelData(0).set(audioBuffer.getChannelData(0), Math.ceil((currentTime + timeInScene) * audioContext.sampleRate));
                 timeInScene += audioBuffer.duration;
             } catch (error) {
-                console.error(`Failed to fetch or decode audio for element in scene ${i}:`, element.dialogue, error);
+                console.error(`Failed to fetch or decode audio for element in scene ${i} after multiple retries:`, element.dialogue, error);
             }
         }
         currentTime += sceneDurationsSec[i];
