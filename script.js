@@ -263,6 +263,11 @@ async function concatenateAudio(script, audioContext) {
         return null;
     }
 
+    const allAudioElements = script.scenes.flatMap(scene => scene.elements.filter(el => el.audio_url));
+    if (allAudioElements.length === 0) {
+        return null; // No audio in the entire script.
+    }
+
     const sceneDurations = await Promise.all(
         script.scenes.map(async (scene) => {
             const elementsWithAudio = scene.elements.filter(el => el.audio_url);
@@ -290,12 +295,20 @@ async function concatenateAudio(script, audioContext) {
         
         let timeInScene = 0;
         for (const element of elementsWithAudio) {
-            const response = await fetch(element.audio_url);
-            const arrayBuffer = await response.arrayBuffer();
-            const audioBuffer = await audioContext.decodeAudioData(arrayBuffer.slice(0)); // copy buffer
+            try {
+                const response = await fetch(element.audio_url);
+                const arrayBuffer = await response.arrayBuffer();
+                if (arrayBuffer.byteLength === 0) continue; // Skip empty audio files
+                const audioBuffer = await audioContext.decodeAudioData(arrayBuffer);
 
-            outputBuffer.getChannelData(0).set(audioBuffer.getChannelData(0), Math.ceil((currentTime + timeInScene) * audioContext.sampleRate));
-            timeInScene += audioBuffer.duration;
+                const offset = Math.ceil((currentTime + timeInScene) * audioContext.sampleRate);
+                if (offset + audioBuffer.length <= outputBuffer.length) {
+                    outputBuffer.getChannelData(0).set(audioBuffer.getChannelData(0), offset);
+                }
+                timeInScene += audioBuffer.duration;
+            } catch (error) {
+                console.error(`Skipping audio due to processing error: ${element.audio_url}`, error);
+            }
         }
         currentTime += sceneDurations[i];
     }
