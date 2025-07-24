@@ -327,42 +327,38 @@ async function generateVideoFile(ytp) {
     canvas.height = playerRect.height > 0 ? playerRect.height : 360;
     const ctx = canvas.getContext('2d');
 
-    // 2. Setup video stream from canvas
+    // 2. Setup MediaRecorder
+    const chunks = [];
     const videoStream = canvas.captureStream(30); // 30 FPS
 
     // 3. Setup Audio Stream
     const audioContext = new AudioContext();
-    let finalStream;
+    let audioStream;
+    let audioSource; // Keep a reference to the source node
 
     try {
         const concatenatedBuffer = await concatenateAudio(ytp.script, audioContext);
         
         if (concatenatedBuffer && concatenatedBuffer.length > 0) {
-            const audioSource = audioContext.createBufferSource();
+            audioSource = audioContext.createBufferSource();
             audioSource.buffer = concatenatedBuffer;
-            
             const audioDestination = audioContext.createMediaStreamDestination();
             audioSource.connect(audioDestination);
-            
-            // Combine video and audio tracks into one stream
-            const audioTracks = audioDestination.stream.getAudioTracks();
-            const videoTracks = videoStream.getVideoTracks();
-            finalStream = new MediaStream([...videoTracks, ...audioTracks]);
-
-            audioSource.start();
-        } else {
-            // If there's no audio, use only the video stream
-            finalStream = videoStream;
+            audioStream = audioDestination.stream;
+            // DO NOT start the source yet. We'll start it after the recorder starts.
         }
     } catch (error) {
         console.error("Audio processing failed:", error);
-        // Fallback to a silent video
-        finalStream = videoStream;
+        // We can continue to generate a silent video
     }
 
+
     // 4. Combine streams and start recording
-    const chunks = [];
-    const recorder = new MediaRecorder(finalStream, { mimeType: 'video/webm' });
+    const videoTracks = videoStream.getVideoTracks();
+    const audioTracks = audioStream ? audioStream.getAudioTracks() : [];
+    const combinedStream = new MediaStream([...videoTracks, ...audioTracks]);
+    
+    const recorder = new MediaRecorder(combinedStream, { mimeType: 'video/webm' });
     
     recorder.ondataavailable = e => {
         if (e.data.size > 0) chunks.push(e.data);
@@ -383,6 +379,10 @@ async function generateVideoFile(ytp) {
     };
 
     recorder.start();
+    // Start audio playback now that recording has started
+    if (audioSource) {
+        audioSource.start();
+    }
     
     // 5. Render video content to canvas, which is being recorded
     await renderYTPtoCanvas(ytp.script, ctx, canvas.width, canvas.height);
